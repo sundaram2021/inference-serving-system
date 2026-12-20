@@ -1,14 +1,37 @@
-# Inference Serving System
+<h1 align="center">Inference Serving System</h1>
 
-[![Verify inference](https://github.com/sundaram2021/inference-serving-system/actions/workflows/verify.yml/badge.svg)](https://github.com/sundaram2021/inference-serving-system/actions/workflows/verify.yml)
+<p align="center">
+  A CPU inference gateway for sentiment analysis with DistilBERT, adaptive batching and replica failover.
+</p>
 
-A distributed sentiment inference gateway built with **TypeScript, Fastify, ONNX Runtime and Redis**. It batches requests by token length and deadline, serves exact matches from cache and retries failed batches on a healthy replica of the same model version.
+<p align="center">
+  <a href="https://github.com/sundaram2021/inference-serving-system/actions/workflows/verify.yml"><img src="https://github.com/sundaram2021/inference-serving-system/actions/workflows/verify.yml/badge.svg?branch=main" alt="Verify inference on main"></a>
+</p>
 
-[Run the cluster](docs/operations.md#distributed-inference) · [HTTP API](docs/operations.md#api-and-operating-limits) · [Benchmarks](docs/performance.md) · [Monitoring](docs/operations.md#health-and-monitoring)
+<p align="center">
+  <a href="#quickstart">Quickstart</a> ·
+  <a href="#http-api">HTTP API</a> ·
+  <a href="#architecture">Architecture</a> ·
+  <a href="#benchmarks">Benchmarks</a> ·
+  <a href="docs/operations.md">Operations</a> ·
+  <a href="#contributing">Contributing</a>
+</p>
 
-## Try it on your CPU
+<a href="docs/inference-lab.png">
+  <picture>
+    <source media="(prefers-reduced-motion: reduce)" srcset="docs/inference-lab.png">
+    <img src="docs/replica-failover.gif" width="100%" alt="Inference Lab replay showing east slowing down, west taking all traffic and east rejoining after two successful probes">
+  </picture>
+</a>
 
-Use Node.js 24, npm and Make on Linux, macOS or WSL. The first run installs dependencies and downloads the pinned DistilBERT and MiniLM models. No API key, GPU, Redis or Docker is needed for the local showcase.
+<p align="center">
+  <em>A 1.5-second delay on east shifts all traffic to west. Two successful probes bring east back.</em><br>
+  <a href="docs/inference-lab.png">View the full dashboard</a> · <a href="docs/performance.md#replica-failure-and-recovery">Inspect the experiment</a>
+</p>
+
+## Quickstart
+
+Run **Inference Lab** locally with Node.js 24, npm and Make on Linux, macOS or WSL. The first run installs dependencies and downloads pinned DistilBERT and MiniLM weights. You can run the demo without Docker, Redis, a GPU or an API key.
 
 ```sh
 git clone https://github.com/sundaram2021/inference-serving-system.git
@@ -16,72 +39,112 @@ cd inference-serving-system
 make showcase
 ```
 
-Open [Inference Lab](http://127.0.0.1:4173). It launches two real classifier processes, compares four batching policies and injects a 1.5 second delay into one replica. Select **Isolated** to see its peer handle the traffic. Select **Recovery** to see when the failed replica returns.
+Open **[127.0.0.1:4173](http://127.0.0.1:4173)**. The lab starts two real model processes and measures inference on your machine.
 
-![Inference Lab showing the latency of 192 real predictions, failover to west, policy comparisons and two similar reviews with opposite labels](docs/inference-lab.png)
+- Select **Isolated** to see west serve every request. Select **Recovery** to inspect the probes that bring east back online.
+- Submit the same review twice under **Try the classifier** to see an exact cache hit.
+- Switch **Batching policies** between **Req/s** and **p95** to compare throughput and tail latency.
 
-Try a review twice to see an exact cache hit. Change a word and compare the new label. **Replay demo** reruns the experiment. **Export run** downloads the measured results. Press Ctrl+C to stop the temporary services. Fault controls are confined to the local demo.
+Use **Export run** to save your measurements. Press **Ctrl+C** in the terminal to stop the lab.
 
-## What happens when a worker fails?
+## HTTP API
 
-In the [recorded two-replica CPU test](loadtest/results/phase2-failover.json), **192 of 192** predictions had the expected label. **187 arrived within 250 ms**. Four requests missed the target when the worker slowed down and one missed it during a failed recovery probe. After isolation, the healthy worker returned all 32 requests in that stage on time.
-
-![Failover stages with correct predictions within 250 milliseconds, retries and p95](loadtest/results/phase2-failover.svg)
-
-The [distributed regression suite](loadtest/distributed.test.mjs) also kills a process mid-batch, restarts it on its original port, checks two successful recovery probes, tests a full pool outage, and verifies shared cache and quota behavior through a Redis restart.
-
-## Serve requests
+Start the standalone API with Docker Compose v2 from the repository root. The command below downloads and runs DistilBERT. Omit `MODEL_MODE=real` to use the latency simulator.
 
 ```sh
 MODEL_MODE=real docker compose up -d --build --wait
-curl -si http://127.0.0.1:8080/infer \
-  -H 'Content-Type: application/json' \
-  -H 'X-Request-Timeout-Ms: 2000' \
-  -d '{"text":"I loved the film."}'
 ```
 
-The response includes a correlation ID, a sentiment label, the score, the model ID and its token count. The `X-Model-Version` header identifies the selected deployment. Omit `MODEL_MODE=real` for the latency simulator. Stop this stack with `docker compose down` before launching the distributed example on the same port.
+Send a review to `POST /infer`.
 
-### Distributed topology
+```sh
+curl -fsS http://127.0.0.1:8080/infer \
+  -H 'Content-Type: application/json' \
+  -H 'X-Request-Id: review-1' \
+  -d '{"text":"I loved this film."}'
+```
+
+```json
+{
+  "id": "review-1",
+  "result": {
+    "model": "Xenova/distilbert-base-uncased-finetuned-sst-2-english",
+    "label": "positive",
+    "score": 1,
+    "tokens": 7
+  }
+}
+```
+
+The gateway echoes `X-Request-Id` and reports the selected deployment in the `X-Model-Version` response header. Send the same text again, then check `GET /metrics` for an increase in `requests.served_by.cache`.
+
+Run `docker compose down` before starting the distributed stack on the same port.
+
+[Run without Docker](docs/operations.md#without-docker) · [Headers, limits and errors](docs/operations.md#api-and-operating-limits) · [Troubleshooting](docs/operations.md#troubleshooting)
+
+## Architecture
+
+The **TypeScript** gateway uses **Fastify** for HTTP and sends batches to **ONNX Runtime** workers. In the [distributed stack](docs/operations.md#run-the-cluster), two gateways share cached predictions, tenant quotas and rollout settings through **Redis**. Each gateway manages its own queues and circuit breakers.
 
 ```mermaid
 flowchart TD
-  Clients[HTTP clients] --> A[Gateway A]
-  Clients --> B[Gateway B]
-  A --> Redis[(Redis)]
-  B --> Redis
+  Client[HTTP clients] --> A[Gateway A]
+  Client --> B[Gateway B]
+  A <--> Redis[(Redis)]
+  B <--> Redis
   A --> Stable[Stable pool]
   B --> Stable
   A --> Canary[Canary pool]
   B --> Canary
   Stable --> East[DistilBERT east]
   Stable --> West[DistilBERT west]
-  Canary --> Green[Candidate export]
+  Canary --> Candidate[Candidate model]
 ```
 
-Each gateway owns its queues and circuit breakers. Redis shares predictions, rollout generations and tenant budgets. The pools are logical routing groups inside the gateways. The [distributed quickstart](docs/operations.md#run-the-cluster) starts both gateways, both stable replicas, a candidate export and Redis. It includes commands to send a sticky canary percentage, promote a version, or roll back while in-flight requests finish.
+1. **[Route](services/gateway/src/distributed/rollout.ts)** each request to a model version. The tenant and `X-Routing-Key` determine which requests reach the canary.
+2. **[Reuse](services/gateway/src/pipeline.ts)** exact matches within the same tenant and deployment. Concurrent duplicates on one gateway share a prediction and keep independent deadlines.
+3. **[Batch](services/gateway/src/batching/batcher.ts)** inputs of similar token lengths to reduce padding. The scheduler respects each request’s deadline.
+4. **[Dispatch](services/gateway/src/distributed/pool.ts)** to a healthy replica. On a retryable failure, the gateway can send the batch to another replica of the same version. It validates the returned IDs, model revision and scores before caching.
 
-| Design choice | Why it matters |
-|---|---|
-| Token-aware adaptive batches | Short and long inputs are grouped separately to limit padding. Waiting requests retain independent deadlines. |
-| Duplicate suppression | In a real-model check, 32 simultaneous copies needed one embedding and one classifier item. The next 100 hits bypassed both models. |
-| Exact reuse with shadow evaluation | MiniLM measured 92.6% similarity for two reviews with opposite sentiments. Only exact keys can serve a cached answer. |
-| Independent replica breakers | A slow or failed replica can be isolated while peers keep serving. Returned IDs, versions and scores are validated before caching. |
-| Per-tenant admission | Bearer keys select independent request, concurrency and token budgets. With Redis, both gateways enforce the same limits. |
-| Operational visibility | JSON metrics, Prometheus histograms and Grafana panels expose queue wait, latency, retries, traffic split and circuit state. |
+**Why exact matches?** Changing “satisfied” to “not satisfied” flipped the prediction even though MiniLM measured 92.6% similarity. [Shadow mode](docs/performance.md#why-semantic-matches-run-in-shadow-mode) measures those disagreements while serving a fresh prediction for each new text.
 
-## Verify the project
+The example cluster runs on one host with a single Redis instance and one canary replica. Failover covers the two stable workers. Review the [deployment boundaries](docs/operations.md#deployment-boundaries) before exposing the API.
+
+[Deploy a canary and roll back](docs/operations.md#canary-promote-and-roll-back) · [Configure replicas](docs/operations.md#configure-your-own-replicas) · [Monitor with Prometheus and Grafana](docs/operations.md#health-and-monitoring)
+
+## Benchmarks
+
+With one client, immediate dispatch was fastest. With 32 concurrent clients, adaptive batching served **2.5× as many requests per second** as immediate dispatch on the same CPU.
+
+| Concurrent clients | Batching off (req/s) | Adaptive (req/s) | Adaptive p95 |
+| ---: | ---: | ---: | ---: |
+| 1 | 113.2 | 98.0 | 22.8 ms |
+| 8 | 102.3 | 188.6 | 51.5 ms |
+| 32 | 120.8 | 303.0 | 143.7 ms |
+
+These are medians of three warmed runs on a shared AMD EPYC CPU with one backend and caching disabled. The [full comparison](docs/performance.md#single-backend-cpu-results) includes both fixed batching windows and all 5,352 requests.
+
+In a separate [two-replica failure test](loadtest/results/phase2-failover.json), **192 of 192** reviews received the expected label. **187 arrived within 250 ms**. Four ran late during the initial slowdown and one during a failed recovery probe. While east was isolated, west served all 32 requests in that stage on time.
+
+Reproduce the runs with `make bench-real` and `make bench-failover` after `make install`. The [failover benchmark](docs/performance.md#replica-failure-and-recovery) also requires `redis-server`.
+
+## Contributing
+
+[Open an issue](https://github.com/sundaram2021/inference-serving-system/issues/new) with a minimal reproduction, your Node.js version and the model mode. For a code change, fork the repository, add a regression test and open a pull request against `main`.
 
 ```sh
 make install
 make build
-make test               # Unit and integration tests
-make test-real          # DistilBERT and MiniLM over HTTP
-make test-distributed   # Requires redis-server
-make test-monitoring    # Also requires prometheus and promtool
-make test-showcase      # Runs the local demo end to end
+make test
 ```
 
-[GitHub Actions](.github/workflows/verify.yml) runs the suites with locked dependencies on pushes to `main` and pull requests. See [performance and methodology](docs/performance.md) for the 5,352-request CPU matrix, mixed traffic tests and reproducible commands.
+Run the [checks](docs/performance.md#verify-and-benchmark) that cover your change.
 
-The example uses one host, one Redis instance and a single canary replica. It demonstrates replica failover within the stable pool. Review the [deployment boundaries](docs/operations.md#deployment-boundaries) before exposing a service to external traffic.
+| Change | Command | Requirements |
+| --- | --- | --- |
+| Model or gateway | `make test-real` | Model weights download automatically |
+| Routing, failover or quotas | `make test-distributed` | Redis 7 (`redis-server`) |
+| Metrics or dashboards | `make test-monitoring` | Redis, Prometheus and `promtool` |
+| Inference Lab | `make test-showcase` | Same as the quickstart |
+
+For performance changes, include the hardware, concurrency, cache settings and before-and-after measurements. [CI](.github/workflows/verify.yml) runs the test suites and checks the distributed Docker Compose stack on pull requests and pushes to `main`.
