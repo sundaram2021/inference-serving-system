@@ -5,7 +5,11 @@ import type { BackendBatchResponse, InferenceInput } from './types.js';
 export class ModelClient {
   constructor(private readonly opts: () => { baseUrl: string; timeoutMs: number }) {}
 
-  async inferBatch(inputs: InferenceInput[], batchId: string): Promise<BackendBatchResponse> {
+  async inferBatch(
+    inputs: InferenceInput[],
+    batchId: string,
+    signal?: AbortSignal,
+  ): Promise<BackendBatchResponse> {
     const o = this.opts();
     let res: Response;
     try {
@@ -13,7 +17,9 @@ export class ModelClient {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ batch_id: batchId, inputs }),
-        signal: AbortSignal.timeout(o.timeoutMs),
+        signal: signal
+          ? AbortSignal.any([signal, AbortSignal.timeout(o.timeoutMs)])
+          : AbortSignal.timeout(o.timeoutMs),
       });
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);

@@ -1,0 +1,23 @@
+# Local demo only. Run with the base file on an isolated machine.
+services:
+  model-backend:
+    environment:
+      FAULT_INJECTION_ENABLED: "true"
+  gateway:
+    environment:
+      EXPOSE_META: "true"
+      ADMIN_ENABLED: "true"
+      CACHE_MODE: shadow
+      CACHE_SERVE_STALE_WHEN_OPEN: "true"
+  loadtest:
+    image: node:24-bookworm-slim
+    working_dir: /work
+    volumes:
+      - ./loadtest:/work/loadtest
+    environment:
+      GATEWAY_URL: http://gateway:8080
+      BACKEND_URL: http://model-backend:8081
+    depends_on:
+      gateway:
+        condition: service_healthy
+    command: ["node", "loadtest/run.mjs"]

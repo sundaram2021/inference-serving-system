@@ -1,69 +1,82 @@
-/**
- * Optional real-model mode: a genuine DistilBERT sentiment classifier running
- * on CPU via ONNX (transformers.js). Enable with MODEL_MODE=real.
- *
- * It honors the exact same serving contract as the stub — same request/response
- * shape, same serialized-device semantics, same fault injection — so the
- * gateway cannot tell the difference. That symmetry is the point: the serving
- * layer is model-agnostic.
- */
-import { Semaphore } from './semaphore.js';
+import { setTimeout as sleep } from 'node:timers/promises';
+import type { PreTrainedModel, PreTrainedTokenizer } from '@huggingface/transformers';
 import type { FaultInjector } from './faults.js';
+import { Semaphore } from './semaphore.js';
 import type { BatchOutput, InferenceInput, ModelResult } from './stubModel.js';
 
-const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
-
+/** Quantized, binary SST-2 classifier. Measure tokens using the attention
+ * mask of the exact input sent to ONNX, excluding padding. */
 export class RealModel {
-  readonly name: string;
-  private device = new Semaphore(1);
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  private pipe: any = null;
-
+  private device: Semaphore;
+  private tokenizer?: PreTrainedTokenizer;
+  private model?: PreTrainedModel;
   constructor(
-    private modelId: string,
+    readonly name: string,
     private faults: FaultInjector,
+    private revision: string,
+    limit: number,
   ) {
-    this.name = modelId;
+    this.device = new Semaphore(1, limit);
+  }
+  get queueDepth() {
+    return this.device.queueDepth;
   }
 
-  async init(): Promise<void> {
-    const { pipeline, env } = await import('@huggingface/transformers');
-    if (process.env.TRANSFORMERS_CACHE_DIR) {
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      (env as any).cacheDir = process.env.TRANSFORMERS_CACHE_DIR;
-    }
-    this.pipe = await pipeline('text-classification', this.modelId, { dtype: 'q8' });
+  async init() {
+    const { AutoTokenizer, AutoModelForSequenceClassification, env } =
+      await import('@huggingface/transformers');
+    if (process.env.TRANSFORMERS_CACHE_DIR) env.cacheDir = process.env.TRANSFORMERS_CACHE_DIR;
+    const options = { revision: this.revision };
+    this.tokenizer = await AutoTokenizer.from_pretrained(this.name, options);
+    this.model = await AutoModelForSequenceClassification.from_pretrained(this.name, {
+      ...options,
+      dtype: 'q8',
+    });
+    const labels = (this.model.config as { id2label?: Record<number, string> }).id2label;
+    if (
+      labels?.[0]?.toLowerCase() !== 'negative' ||
+      labels?.[1]?.toLowerCase() !== 'positive' ||
+      Object.keys(labels).length !== 2
+    )
+      throw new Error('Expected an SST-2 model with negative and positive labels');
   }
 
-  async inferBatch(inputs: InferenceInput[]): Promise<BatchOutput> {
-    if (!this.pipe) throw new Error('real model not initialized');
+  async close() {
+    await this.model?.dispose();
+  }
+
+  async inferBatch(inputs: InferenceInput[], signal?: AbortSignal): Promise<BatchOutput> {
+    if (!this.model || !this.tokenizer) throw new Error('model not initialized');
     const queuedAt = performance.now();
-    await this.device.acquire();
-    const queueWaitMs = Math.round(performance.now() - queuedAt);
+    await this.device.acquire(signal);
+    const t = performance.now();
+    const queueWaitMs = Math.round(t - queuedAt);
     try {
+      signal?.throwIfAborted();
       this.faults.maybeFail();
       const extra = this.faults.extraLatencyMsNow();
-      if (extra > 0) await sleep(extra);
-      const t0 = performance.now();
-      const raw = await this.pipe(
+      if (extra) await sleep(extra, undefined, { signal });
+      const encoded = this.tokenizer(
         inputs.map((i) => i.text),
-        { top_k: 1 },
+        { padding: true, truncation: true },
       );
-      const inferenceMs = Math.round(performance.now() - t0) + extra;
-      const outputs = inputs.map((inp, idx) => {
-        const row = raw[idx];
-        const first = Array.isArray(row) ? row[0] : row;
-        const label: ModelResult['label'] =
-          String(first.label).toLowerCase() === 'positive' ? 'positive' : 'negative';
+      const mask = encoded.attention_mask.tolist() as bigint[][];
+      const { logits } = await this.model(encoded);
+      const scores = logits.tolist() as number[][];
+      const outputs = inputs.map(({ id }, idx) => {
+        const [neg, pos] = scores[idx]!;
+        if (neg === undefined || pos === undefined || !Number.isFinite(neg) || !Number.isFinite(pos))
+          throw new Error('invalid model logits');
+        // Stable two-class softmax for the winning label.
         const result: ModelResult = {
-          label,
-          score: Math.round(Number(first.score) * 1000) / 1000,
+          label: pos > neg ? 'positive' : 'negative',
+          score: Math.round(1000 / (1 + Math.exp(-Math.abs(pos - neg)))) / 1000,
           model: this.name,
-          tokens: inp.text.split(/\s+/).filter(Boolean).length,
+          tokens: mask[idx]!.reduce((n, v) => n + Number(v), 0),
         };
-        return { id: inp.id, result };
+        return { id, result };
       });
-      return { outputs, inferenceMs, queueWaitMs };
+      return { outputs, queueWaitMs, inferenceMs: Math.round(performance.now() - t) };
     } finally {
       this.device.release();
     }

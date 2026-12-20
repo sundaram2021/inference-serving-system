@@ -90,6 +90,13 @@ export class CircuitBreaker {
     this.stateSince = this.now();
   }
 
+  /** Count an ingress rejection without reserving a probe or making a backend call. */
+  rejectIfOpen(): number | null {
+    if (this.currentState() !== 'open') return null;
+    this.counters.rejectedWhileOpen++;
+    return this.retryAfterMs();
+  }
+
   /** Current state, applying the lazy open -> half_open transition. */
   currentState(): BreakerState {
     this.maybeEnterHalfOpen();
@@ -105,7 +112,7 @@ export class CircuitBreaker {
    * Ask permission to make a backend call. Returns an Acquisition that MUST
    * be passed back to record() exactly once if allowed=true.
    */
-  tryAcquire(): Acquisition {
+  tryAcquire(allowProbe = true): Acquisition {
     const o = this.opts();
     this.maybeEnterHalfOpen();
 
@@ -125,7 +132,7 @@ export class CircuitBreaker {
     }
 
     // half_open: admit a bounded percentage of traffic as probes.
-    if (this.probesInFlight < o.halfOpenMaxProbes && this.rng() < o.halfOpenRatio) {
+    if (allowProbe && this.probesInFlight < o.halfOpenMaxProbes && this.rng() < o.halfOpenRatio) {
       this.probesInFlight++;
       this.counters.probesAdmitted++;
       return { allowed: true, probe: true, generation: this.generation, state: 'half_open' };
@@ -137,6 +144,13 @@ export class CircuitBreaker {
       state: 'half_open',
       retryAfterMs: o.cooldownMs,
     };
+  }
+
+  /** No backend verdict when every caller abandons a batch. */
+  abandon(acq: Acquisition): void {
+    if (acq.probe && this.state === 'half_open' && acq.generation === this.generation) {
+      this.probesInFlight = Math.max(0, this.probesInFlight - 1);
+    }
   }
 
   /** Report the outcome of a call previously admitted by tryAcquire(). */
@@ -169,7 +183,7 @@ export class CircuitBreaker {
     }
 
     // Non-probe result landing after the state moved on: stats only.
-    if (this.state !== 'closed') {
+    if (this.state !== 'closed' || acq.generation !== this.generation) {
       this.counters.staleResultsIgnored++;
       return;
     }

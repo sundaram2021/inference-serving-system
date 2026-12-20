@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1
 # ---------- build stage ----------
-FROM node:20-bookworm-slim AS build
+FROM node:24-bookworm-slim AS build
 WORKDIR /app
 
 COPY package.json package-lock.json ./
@@ -12,7 +12,7 @@ RUN npm run build
 RUN npm prune --omit=dev
 
 # ---------- runtime stage ----------
-FROM node:20-bookworm-slim
+FROM node:24-bookworm-slim
 ENV NODE_ENV=production
 # Real-model mode (MODEL_MODE=real) downloads its ONNX weights here on first
 # start; the default stub mode needs no model files at all.

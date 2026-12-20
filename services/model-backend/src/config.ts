@@ -8,7 +8,7 @@ function intEnv(name: string, def: number, min = 0, max = Number.MAX_SAFE_INTEGE
   const raw = process.env[name];
   if (raw === undefined || raw === '') return def;
   const v = Number(raw);
-  if (!Number.isFinite(v) || v < min || v > max) {
+  if (!Number.isSafeInteger(v) || v < min || v > max) {
     throw new Error(`Invalid env ${name}=${raw} (expected number in [${min}, ${max}])`);
   }
   return v;
@@ -44,9 +44,13 @@ export interface BackendConfig {
   };
   maxBatchSize: number;
   maxTextLen: number;
+  faultEnabled: boolean;
+  maxQueue: number;
+  revision: string;
 }
 
 export function loadConfig(): BackendConfig {
+  const modelId = process.env.REAL_MODEL_ID ?? 'Xenova/distilbert-base-uncased-finetuned-sst-2-english';
   return {
     port: intEnv('PORT', 8081, 1, 65535),
     host: process.env.HOST ?? '0.0.0.0',
@@ -59,9 +63,16 @@ export function loadConfig(): BackendConfig {
       concurrency: intEnv('STUB_CONCURRENCY', 1, 1, 64),
     },
     real: {
-      modelId: process.env.REAL_MODEL_ID ?? 'Xenova/distilbert-base-uncased-finetuned-sst-2-english',
+      modelId,
     },
     maxBatchSize: intEnv('MAX_BATCH_SIZE', 256, 1, 4096),
+    faultEnabled: process.env.FAULT_INJECTION_ENABLED === 'true',
+    maxQueue: intEnv('BACKEND_MAX_QUEUE', 64, 0, 4096),
+    revision:
+      process.env.REAL_MODEL_REVISION ??
+      (modelId === 'Xenova/distilbert-base-uncased-finetuned-sst-2-english'
+        ? '0b6928efcb76139cae2c6881d49cda67fe119f42'
+        : 'main'),
     maxTextLen: intEnv('MAX_TEXT_LEN', 8192, 1, 1_000_000),
   };
 }

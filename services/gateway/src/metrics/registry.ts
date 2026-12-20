@@ -152,6 +152,16 @@ export class GatewayMetrics {
   readonly startedAt = Date.now();
   inFlight = 0;
 
+  readonly coalesced = new Counter();
+  readonly deadlineExceeded = new Counter();
+  readonly cancelled = new Counter();
+  readonly tooLarge = new Counter();
+  readonly backendItems = new Counter();
+  readonly backendCancelled = new Counter();
+  readonly paddedTokens = new Counter();
+  readonly inputTokens = new Counter();
+  readonly embedFailures = new Counter();
+  readonly backendSuccesses = new Counter();
   readonly requests = new Counter();
   readonly rate = new RateWindow();
 
@@ -175,6 +185,16 @@ export class GatewayMetrics {
   readonly backendFailures = new Counter();
 
   resetAll(): void {
+    this.coalesced.reset();
+    this.deadlineExceeded.reset();
+    this.cancelled.reset();
+    this.tooLarge.reset();
+    this.backendItems.reset();
+    this.backendCancelled.reset();
+    this.paddedTokens.reset();
+    this.inputTokens.reset();
+    this.embedFailures.reset();
+    this.backendSuccesses.reset();
     this.requests.reset();
     this.rate.reset();
     this.servedByModel.reset();

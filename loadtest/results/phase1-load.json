@@ -1,0 +1,241 @@
+{
+  "started_at": "2026-12-20T09:10:58.007Z",
+  "node": "v24.24.0",
+  "model": "Xenova/distilbert-base-uncased-finetuned-sst-2-english",
+  "revision": "0b6928efcb76139cae2c6881d49cda67fe119f42",
+  "parameters": {
+    "phase": "all",
+    "requests": "320",
+    "concurrency": "32",
+    "rounds": "1",
+    "rate": "60",
+    "target": "250"
+  },
+  "modes": [
+    {
+      "name": "off",
+      "batch_adaptive": false,
+      "batch_max_size": 1,
+      "batch_window_ms": 0
+    },
+    {
+      "name": "fixed50",
+      "batch_adaptive": false,
+      "batch_max_size": 32,
+      "batch_window_ms": 50
+    },
+    {
+      "name": "fixed5",
+      "batch_adaptive": false,
+      "batch_max_size": 32,
+      "batch_window_ms": 5
+    },
+    {
+      "name": "adaptive",
+      "batch_adaptive": true,
+      "batch_max_size": 32,
+      "batch_window_ms": 20
+    }
+  ],
+  "batching": [
+    {
+      "clients": 32,
+      "round": 1,
+      "mode": "off",
+      "n": 320,
+      "ok": 320,
+      "statuses": {
+        "200": 320
+      },
+      "attempted_rps": 115.5,
+      "success_rps": 115.5,
+      "target_ms": 250,
+      "on_time_rps": 64.9,
+      "p50": 246,
+      "p95": 552.5,
+      "p99": 568.1,
+      "backend_calls": 320,
+      "items": 320,
+      "avg_batch": 1,
+      "input_tokens": 5589,
+      "padded_tokens": 5589
+    },
+    {
+      "clients": 32,
+      "round": 1,
+      "mode": "fixed50",
+      "n": 320,
+      "ok": 320,
+      "statuses": {
+        "200": 320
+      },
+      "attempted_rps": 217.2,
+      "success_rps": 217.2,
+      "target_ms": 250,
+      "on_time_rps": 217.2,
+      "p50": 140.2,
+      "p95": 214.1,
+      "p99": 230.9,
+      "backend_calls": 10,
+      "items": 320,
+      "avg_batch": 32,
+      "input_tokens": 5589,
+      "padded_tokens": 6336
+    },
+    {
+      "clients": 32,
+      "round": 1,
+      "mode": "fixed5",
+      "n": 320,
+      "ok": 320,
+      "statuses": {
+        "200": 320
+      },
+      "attempted_rps": 121.4,
+      "success_rps": 121.4,
+      "target_ms": 250,
+      "on_time_rps": 41,
+      "p50": 269.1,
+      "p95": 350.7,
+      "p99": 372.4,
+      "backend_calls": 44,
+      "items": 320,
+      "avg_batch": 7.27,
+      "input_tokens": 5589,
+      "padded_tokens": 6193
+    },
+    {
+      "clients": 32,
+      "round": 1,
+      "mode": "adaptive",
+      "n": 320,
+      "ok": 320,
+      "statuses": {
+        "200": 320
+      },
+      "attempted_rps": 188.7,
+      "success_rps": 188.7,
+      "target_ms": 250,
+      "on_time_rps": 178.1,
+      "p50": 146,
+      "p95": 252.5,
+      "p99": 257.3,
+      "backend_calls": 13,
+      "items": 320,
+      "avg_batch": 24.62,
+      "input_tokens": 5589,
+      "padded_tokens": 6327
+    }
+  ],
+  "cache": {
+    "mode": "shadow",
+    "enabled": true,
+    "size": 2,
+    "max_size": 1000,
+    "ttl_ms": 300000,
+    "lookups": 54,
+    "hits": 18,
+    "misses": 36,
+    "hit_rate": 0.3333,
+    "stale_served_degraded": 0,
+    "insertions": 36,
+    "evictions_lru": 0,
+    "expired_removed": 0,
+    "similarity_threshold": 0.9,
+    "shadow": {
+      "evaluated": 36,
+      "candidates": 9,
+      "disagreements": 5,
+      "coverage": 0.25,
+      "disagreement_rate": 0.5556,
+      "mean_absolute_score_delta": 0.0083,
+      "mean_similarity": 0.9394
+    }
+  },
+  "breaker": {
+    "timeline": [
+      "closed",
+      "open",
+      "half_open",
+      "open",
+      "half_open",
+      "closed"
+    ],
+    "requests": {
+      "total": 16,
+      "in_flight": 0,
+      "rate_10s_per_s": 1.1,
+      "rate_60s_per_s": 0.18,
+      "coalesced": 0,
+      "active_keys": 0,
+      "served_by": {
+        "model": 3,
+        "cache": 0,
+        "cache_degraded": 1
+      },
+      "errors": {
+        "413_token_budget": 0,
+        "499_cancelled": 0,
+        "504_deadline": 0,
+        "429_queue_full": 0,
+        "502_backend_error": 4,
+        "503_circuit_open": 8
+      }
+    },
+    "breaker": {
+      "state": "closed",
+      "trip_count": 2,
+      "consecutive_failures": 0,
+      "time_in_state_ms": 17,
+      "opened_at": "2026-12-20T09:11:10.563Z",
+      "retry_after_ms": null,
+      "half_open": {
+        "generation": 2,
+        "probes_in_flight": 0,
+        "probe_successes_current": 0
+      },
+      "counters": {
+        "successes": 3,
+        "failures": 4,
+        "latencyBreaches": 0,
+        "rejectedWhileOpen": 2,
+        "probesAdmitted": 3,
+        "probeFailures": 1,
+        "staleResultsIgnored": 0
+      },
+      "last_transition": {
+        "from": "half_open",
+        "to": "closed",
+        "reason": "probes_succeeded",
+        "at": 1797757871634
+      },
+      "config": {
+        "failure_threshold": 3,
+        "latency_threshold_ms": 2000,
+        "cooldown_ms": 800,
+        "half_open_ratio": 0.25,
+        "half_open_max_probes": 2,
+        "half_open_successes_to_close": 2
+      }
+    }
+  },
+  "mixed": {
+    "n": 320,
+    "ok": 320,
+    "statuses": {
+      "200": 320
+    },
+    "attempted_rps": 60.5,
+    "success_rps": 60.5,
+    "target_ms": 250,
+    "on_time_rps": 60.5,
+    "p50": 33,
+    "p95": 116.2,
+    "p99": 180.2,
+    "backend_calls": 112,
+    "items": 320,
+    "avg_batch": 2.86,
+    "input_tokens": 10197,
+    "padded_tokens": 10619
+  }
+}

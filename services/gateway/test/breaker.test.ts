@@ -162,3 +162,26 @@ describe('CircuitBreaker state machine', () => {
     ]);
   });
 });
+
+it('ignores a late regular failure after a successful recovery', () => {
+  const { cb, tick } = mk({ failureThreshold: 1, halfOpenSuccessesToClose: 1 });
+  const old = cb.tryAcquire();
+  cb.record(cb.tryAcquire(), fail);
+  tick(5001);
+  cb.record(cb.tryAcquire(), okFast);
+  cb.record(old, fail);
+  expect(cb.currentState()).toBe('closed');
+  expect(cb.snapshot().trip_count).toBe(1);
+});
+
+it('never admits a full waiting batch as a half-open probe', () => {
+  const { cb, tick } = mk({ failureThreshold: 1 });
+  cb.record(cb.tryAcquire(), fail);
+  expect(cb.rejectIfOpen()).toBeGreaterThan(0);
+  tick(5001);
+  expect(cb.tryAcquire(false).allowed).toBe(false);
+  const probe = cb.tryAcquire();
+  expect(probe.probe).toBe(true);
+  cb.abandon(probe);
+  expect(cb.snapshot().half_open).toMatchObject({ probes_in_flight: 0 });
+});

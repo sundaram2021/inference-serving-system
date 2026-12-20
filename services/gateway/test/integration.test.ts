@@ -65,11 +65,11 @@ beforeAll(async () => {
     exposeMeta: true,
     adminEnabled: true,
     embedding: { provider: 'hash', windowMs: 2, maxBatchSize: 32 },
-    batch: { windowMs: 25, maxSize: 4, maxConcurrentBatches: 2, maxQueueDepth: 100 },
+    batch: { adaptive: false, windowMs: 25, maxSize: 4, maxConcurrentBatches: 2, maxQueueDepth: 100 },
     cache: {
       enabled: true,
       similarityThreshold: 0.9,
-      degradedThreshold: 0.6,
+      mode: 'shadow',
       ttlMs: 60_000,
       maxSize: 100,
       serveStaleWhenOpen: true,
@@ -134,12 +134,12 @@ describe('gateway end-to-end', () => {
     expect(second.body.result).toEqual(first.body.result);
   });
 
-  it('serves near-duplicate text from the cache above the similarity threshold', async () => {
+  it('evaluates a shadow match but serves a fresh result', async () => {
     await infer('generate a summary of the incident timeline for the outage');
     const near = await infer('generate a summary of the incident timeline for the outage!');
-    expect(near.body.meta.source).toBe('cache');
-    expect(near.body.meta.cache.similarity).toBeGreaterThanOrEqual(0.9);
-    expect(near.body.meta.cache.similarity).toBeLessThan(1);
+    expect(near.body.meta.source).toBe('model');
+    expect(near.body.meta.cache.shadow.similarity).toBeGreaterThanOrEqual(0.9);
+    expect(near.body.meta.cache.shadow.similarity).toBeLessThan(1);
   });
 
   it('trips the breaker after consecutive failures, then fails fast with 503', async () => {
@@ -163,11 +163,11 @@ describe('gateway end-to-end', () => {
     expect(elapsed).toBeLessThan(150); // fail-fast: no 25ms window, no backend timeout
   });
 
-  it('serves cached responses in degraded mode while the circuit is open', async () => {
+  it('still serves fresh exact matches while the circuit is open', async () => {
     // 'please summarize my open support tickets' was cached earlier
     const r = await infer('please summarize my open support tickets');
     expect(r.status).toBe(200);
-    expect(['cache', 'cache_degraded']).toContain(r.body.meta.source);
+    expect(r.body.meta.source).toBe('cache');
   });
 
   it('recovers through half-open probing once the backend heals', async () => {

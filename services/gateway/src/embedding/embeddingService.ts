@@ -1,11 +1,11 @@
 /**
  * EmbeddingService wraps an Embedder behind the same DynamicBatcher used for
- * model calls (smaller window): concurrent requests are embedded in one
+ * model calls (independent window): concurrent requests are embedded in one
  * forward pass. Without this, per-request embedding becomes the serving
  * bottleneck under load — batching applies at *every* inference stage, not
  * just the primary model.
  */
-import { DynamicBatcher } from '../batching/batcher.js';
+import { DynamicBatcher, type Work } from '../batching/batcher.js';
 import { LatencyTracker } from '../metrics/registry.js';
 import type { GatewayConfig } from '../config.js';
 import type { Logger } from '../logger.js';
@@ -19,7 +19,7 @@ export class EmbeddingService {
 
   constructor(
     private readonly embedder: Embedder,
-    opts: () => { windowMs: number; maxBatchSize: number },
+    opts: () => { windowMs: number; maxBatchSize: number; maxQueueDepth?: number },
   ) {
     this.batcher = new DynamicBatcher<string, Float32Array>(
       (texts) => this.embedder.embed(texts),
@@ -27,7 +27,7 @@ export class EmbeddingService {
         windowMs: opts().windowMs,
         maxBatchSize: opts().maxBatchSize,
         maxConcurrentBatches: 2,
-        maxQueueDepth: 10_000,
+        maxQueueDepth: opts().maxQueueDepth ?? 500,
       }),
     );
   }
@@ -49,25 +49,32 @@ export class EmbeddingService {
     this._ready = true;
   }
 
-  async embedOne(text: string): Promise<{ vector: Float32Array; ms: number }> {
+  async close() {
+    await this.embedder.close?.();
+    this._ready = false;
+  }
+  reschedule() {
+    this.batcher.reschedule();
+  }
+  stats() {
+    return this.batcher.stats();
+  }
+  async embedOne(text: string, work: Work = {}): Promise<{ vector: Float32Array; ms: number }> {
     const t0 = performance.now();
-    const r = await this.batcher.enqueue(text);
+    const r = await this.batcher.enqueue(text, work);
     const ms = performance.now() - t0;
     this.latency.record(ms);
     return { vector: r.output, ms: Math.round(ms) };
   }
 }
 
-export async function createEmbeddingService(
-  cfg: GatewayConfig,
-  log: Logger,
-): Promise<EmbeddingService> {
+export async function createEmbeddingService(cfg: GatewayConfig, log: Logger): Promise<EmbeddingService> {
   const mk = (e: Embedder) => new EmbeddingService(e, () => cfg.embedding);
 
   if (cfg.embedding.provider === 'hash') {
     const svc = mk(new HashEmbedder());
     await svc.init();
-    log.warn({ embedder: svc.name }, 'embedder.ready (lexical hash fallback — cache is NOT semantic)');
+    log.warn({ embedder: svc.name }, 'embedder.ready (lexical shadow evaluation)');
     return svc;
   }
 

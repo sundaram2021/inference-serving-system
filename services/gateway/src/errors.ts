@@ -41,3 +41,19 @@ export class BackendHttpError extends Error {
     this.name = 'BackendHttpError';
   }
 }
+
+export class DeadlineError extends Error {
+  constructor() {
+    super('request deadline exceeded');
+  }
+}
+export class CancelledError extends Error {
+  constructor() {
+    super('caller disconnected');
+  }
+}
+export class TokenBudgetError extends Error {
+  constructor() {
+    super('input exceeds padded token budget');
+  }
+}

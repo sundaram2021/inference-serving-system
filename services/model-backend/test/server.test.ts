@@ -7,6 +7,7 @@ let backend: BuiltBackend;
 beforeAll(async () => {
   backend = await buildBackend({
     mode: 'stub',
+    faultEnabled: true,
     logLevel: 'silent',
     stub: { baseMs: 5, perItemMs: 1, jitterStdMs: 0, concurrency: 1 },
   });
@@ -61,7 +62,11 @@ describe('model-backend HTTP API', () => {
     expect(res.statusCode).toBe(500);
     expect(res.json().error).toBe('inference_failed');
 
-    const clear = await backend.app.inject({ method: 'POST', url: '/admin/fault', payload: { mode: 'none' } });
+    const clear = await backend.app.inject({
+      method: 'POST',
+      url: '/admin/fault',
+      payload: { mode: 'none' },
+    });
     expect(clear.statusCode).toBe(200);
 
     const ok = await backend.app.inject({
@@ -77,4 +82,16 @@ describe('model-backend HTTP API', () => {
     expect(res.statusCode).toBe(200);
     expect(res.json().model).toBe('stub-sentiment-v1');
   });
+});
+
+it('disables fault injection by default', async () => {
+  const srv = await buildBackend({ mode: 'stub', logLevel: 'silent', faultEnabled: false });
+  try {
+    expect((await srv.app.inject('/admin/fault')).statusCode).toBe(404);
+    expect(
+      (await srv.app.inject({ method: 'POST', url: '/admin/fault', payload: { mode: 'slow' } })).statusCode,
+    ).toBe(404);
+  } finally {
+    await srv.app.close();
+  }
 });

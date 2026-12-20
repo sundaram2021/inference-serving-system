@@ -1,424 +1,338 @@
-/**
- * The request pipeline — what happens to every inference request:
- *
- *   1. Embed the request text (micro-batched, local CPU).
- *   2. Semantic cache lookup — a sufficiently similar cached response is
- *      returned without touching the model.
- *   3. Circuit breaker gate:
- *        - CLOSED     -> join the dynamic batcher (normal path).
- *        - OPEN       -> degraded path: relaxed-threshold (optionally stale)
- *                        cache lookup; else 503 + Retry-After. Requests are
- *                        rejected immediately — no batch window delay.
- *        - HALF_OPEN  -> a bounded percentage of requests go through as
- *                        single-request probes; everyone else takes the
- *                        degraded path.
- *   4. Batched model call, guarded by the breaker at the *batch* level
- *      (one backend call == one breaker sample). If the circuit trips while
- *      a request is already queued, the sealed batch fails fast with
- *      CircuitOpenError and each member falls back to the degraded path
- *      individually.
- *   5. Successful results are inserted into the cache and fanned back out —
- *      each request receives only its own result.
- */
-import { DynamicBatcher } from './batching/batcher.js';
-import { CircuitBreaker } from './breaker/circuitBreaker.js';
-import { SemanticCache, type CacheHit } from './cache/semanticCache.js';
+import { randomUUID } from 'node:crypto';
+import { DynamicBatcher, type Work } from './batching/batcher.js';
+import type { CircuitBreaker, Acquisition } from './breaker/circuitBreaker.js';
+import type { SemanticCache, CacheHit } from './cache/semanticCache.js';
 import type { GatewayConfig } from './config.js';
-import { BatchError, CircuitOpenError, QueueFullError } from './errors.js';
+import {
+  BackendHttpError,
+  BatchError,
+  CircuitOpenError,
+  QueueFullError,
+  CancelledError,
+  DeadlineError,
+  TokenBudgetError,
+} from './errors.js';
 import type { EmbeddingService } from './embedding/embeddingService.js';
 import type { Logger } from './logger.js';
 import type { GatewayMetrics } from './metrics/registry.js';
 import type { ModelClient } from './modelClient.js';
-import type { InferenceInput, ModelResult } from './types.js';
+import { SingleFlight } from './singleflight.js';
+import type { BackendBatchResponse, InferenceInput, ModelResult } from './types.js';
 
 interface ItemOut {
   result: ModelResult;
   backend: { inference_ms: number; queue_wait_ms: number; model: string };
 }
-
+interface Prediction {
+  result: ModelResult;
+  source: 'model' | 'cache' | 'cache_degraded';
+  embedMs: number;
+  meta: Record<string, unknown>;
+}
 export interface HandleResult {
   status: number;
   body: Record<string, unknown>;
   headers?: Record<string, string>;
   logFields: Record<string, unknown>;
 }
-
 export interface PipelineDeps {
   cfg: GatewayConfig;
   log: Logger;
-  embeddings: EmbeddingService;
-  cache: SemanticCache;
+  embeddings?: EmbeddingService;
+  cache: SemanticCache<ModelResult>;
   breaker: CircuitBreaker;
   modelClient: ModelClient;
   metrics: GatewayMetrics;
+  countTokens: (text: string) => number;
+}
+
+function validate(
+  resp: BackendBatchResponse,
+  inputs: InferenceInput[],
+  batchId: string,
+  cfg: GatewayConfig,
+): ItemOut[] {
+  if (
+    !resp ||
+    resp.batch_id !== batchId ||
+    !Array.isArray(resp.outputs) ||
+    resp.outputs.length !== inputs.length ||
+    resp.batch_size !== inputs.length ||
+    typeof resp.model !== 'string' ||
+    !resp.model ||
+    !Number.isFinite(resp.inference_ms) ||
+    resp.inference_ms < 0 ||
+    !Number.isFinite(resp.queue_wait_ms) ||
+    resp.queue_wait_ms < 0 ||
+    (cfg.modelMode === 'stub' && resp.revision !== undefined) ||
+    (cfg.modelMode === 'real' && (resp.model !== cfg.modelId || resp.revision !== cfg.modelRevision))
+  ) {
+    throw new Error('invalid batch response envelope');
+  }
+  const pending = new Set(inputs.map((i) => i.id));
+  const results = new Map<string, ModelResult>();
+  for (const output of resp.outputs) {
+    const r = output?.result;
+    if (
+      !r ||
+      !pending.delete(output.id) ||
+      typeof r.label !== 'string' ||
+      !r.label ||
+      (cfg.modelMode === 'real' && !['positive', 'negative'].includes(r.label)) ||
+      !Number.isFinite(r.score) ||
+      r.score < 0 ||
+      r.score > 1 ||
+      r.model !== resp.model ||
+      !Number.isSafeInteger(r.tokens) ||
+      r.tokens < 0
+    )
+      throw new Error('invalid or duplicate model result');
+    results.set(output.id, { model: r.model, label: r.label, score: r.score, tokens: r.tokens });
+  }
+  if (pending.size) throw new Error('missing model result');
+  const backend = { model: resp.model, inference_ms: resp.inference_ms, queue_wait_ms: resp.queue_wait_ms };
+  return inputs.map((i) => ({ result: results.get(i.id)!, backend }));
 }
 
 export class InferencePipeline {
   readonly batcher: DynamicBatcher<InferenceInput, ItemOut>;
+  readonly flights = new SingleFlight<Prediction>(() => {
+    this.d.embeddings?.reschedule();
+    this.batcher.reschedule();
+  });
 
-  constructor(private readonly d: PipelineDeps) {
-    this.batcher = new DynamicBatcher<InferenceInput, ItemOut>(
-      (inputs, batchId) => this.callBackendGuarded(inputs, batchId),
-      () => ({
-        windowMs: d.cfg.batch.windowMs,
-        maxBatchSize: d.cfg.batch.maxSize,
-        maxConcurrentBatches: d.cfg.batch.maxConcurrentBatches,
-        maxQueueDepth: d.cfg.batch.maxQueueDepth,
-      }),
+  constructor(private d: PipelineDeps) {
+    this.batcher = new DynamicBatcher(
+      (inputs, id, signal) => this.call(inputs, id, signal),
+      () => ({ ...d.cfg.batch, maxBatchSize: d.cfg.batch.maxSize }),
       {
-        onDispatch: (batchId, size) => {
-          d.metrics.batchSizes.record(size);
-          d.log.debug({ batch_id: batchId, batch_size: size }, 'batch.dispatched');
-        },
-        onSettle: (batchId, size, ok, ms) => {
-          d.log[ok ? 'debug' : 'warn']({ batch_id: batchId, batch_size: size, ok, ms }, 'batch.settled');
+        onDispatch: (_id, _size, tokens, padded) => {
+          d.metrics.inputTokens.inc(tokens);
+          d.metrics.paddedTokens.inc(padded);
         },
         onReject: () => d.metrics.queueRejections.inc(),
       },
     );
   }
 
-  /** One backend call == one circuit-breaker sample. */
-  private async callBackendGuarded(inputs: InferenceInput[], batchId: string): Promise<ItemOut[]> {
-    const acq = this.d.breaker.tryAcquire();
-    if (!acq.allowed) {
-      throw new CircuitOpenError(acq.retryAfterMs ?? this.d.cfg.breaker.cooldownMs);
-    }
-    const t0 = performance.now();
+  /** Every attempt has one outcome, including probes and malformed HTTP 200s. */
+  private async call(inputs: InferenceInput[], id: string, signal: AbortSignal, probe?: Acquisition) {
+    const { breaker, metrics, cfg, modelClient } = this.d;
+    const acq = probe ?? breaker.tryAcquire(false);
+    if (!acq.allowed) throw new CircuitOpenError(acq.retryAfterMs ?? cfg.breaker.cooldownMs);
+    const start = performance.now();
+    metrics.backendCalls.inc();
+    metrics.backendItems.inc(inputs.length);
+    metrics.batchSizes.record(inputs.length);
+    let ok = false;
     try {
-      const resp = await this.d.modelClient.inferBatch(inputs, batchId);
-      const callMs = performance.now() - t0;
-      this.d.breaker.record(acq, { ok: true, latencyMs: callMs });
-      this.d.metrics.backendCalls.inc();
-      this.d.metrics.modelCallLatency.record(callMs);
-      if (typeof resp.inference_ms === 'number') {
-        this.d.metrics.backendInferenceLatency.record(resp.inference_ms);
+      const resp = await modelClient.inferBatch(inputs, id, signal);
+      const results = validate(resp, inputs, id, cfg);
+      metrics.backendInferenceLatency.record(resp.inference_ms);
+      ok = true;
+      return results;
+    } finally {
+      const latencyMs = performance.now() - start;
+      metrics.modelCallLatency.record(latencyMs);
+      if (signal.aborted) {
+        metrics.backendCancelled.inc();
+        breaker.abandon(acq);
+      } else {
+        breaker.record(acq, { ok, latencyMs });
+        if (ok) metrics.backendSuccesses.inc();
+        else metrics.backendFailures.inc();
       }
-      const byId = new Map(resp.outputs.map((o) => [o.id, o.result]));
-      return inputs.map((i) => {
-        const result = byId.get(i.id);
-        if (!result) throw new Error(`backend response missing output for id ${i.id}`);
-        return {
-          result,
-          backend: {
-            inference_ms: resp.inference_ms,
-            queue_wait_ms: resp.queue_wait_ms,
-            model: resp.model,
-          },
-        };
-      });
+    }
+  }
+
+  private cached(hit: CacheHit<ModelResult>, degraded: boolean): Prediction {
+    return {
+      result: hit.response,
+      source: degraded ? 'cache_degraded' : 'cache',
+      embedMs: 0,
+      meta: { cache: { hit: true, similarity: 1, age_ms: hit.ageMs, stale: hit.stale } },
+    };
+  }
+
+  private unavailable(key: string, retry: number): Prediction {
+    const hit = this.d.cache.exact(key, true);
+    if (hit) return this.cached(hit, hit.stale);
+    throw new CircuitOpenError(retry);
+  }
+
+  private async compute(key: string, text: string, work: Work): Promise<Prediction> {
+    const { breaker, cache, embeddings, metrics, cfg, countTokens } = this.d;
+    const signal = work.signal!;
+    const epoch = cache.generation;
+    const cacheEnabled = cfg.cache.enabled;
+    const retryAfter = breaker.rejectIfOpen();
+    if (retryAfter !== null) return this.unavailable(key, retryAfter);
+    const tokens = countTokens(text);
+    if (tokens > cfg.batch.maxPaddedTokens) throw new TokenBudgetError();
+    let vector: Float32Array | null = null,
+      embedMs = 0;
+    if (cfg.cache.enabled && cfg.cache.mode === 'shadow' && embeddings) {
+      try {
+        const embedded = await embeddings.embedOne(text, { ...work, tokens });
+        vector = embedded.vector;
+        embedMs = embedded.ms;
+      } catch (err) {
+        signal.throwIfAborted();
+        if (err instanceof DeadlineError || err instanceof QueueFullError) throw err;
+        metrics.embedFailures.inc();
+      }
+    }
+    signal.throwIfAborted();
+    const candidate = vector ? cache.candidate(vector) : null;
+    if (work.deadline!() <= Date.now()) throw new DeadlineError();
+    const input = { id: randomUUID(), text };
+    let out: ItemOut, batch: { id: string; size: number; queue_wait_ms: number };
+    const probe = breaker.currentState() !== 'closed';
+    try {
+      if (probe) {
+        const acq = breaker.tryAcquire();
+        if (!acq.allowed) return this.unavailable(key, acq.retryAfterMs ?? cfg.breaker.cooldownMs);
+        batch = { id: 'probe-' + input.id, size: 1, queue_wait_ms: 0 };
+        metrics.inputTokens.inc(tokens);
+        metrics.paddedTokens.inc(tokens);
+        out = (await this.call([input], batch.id, signal, acq))[0]!;
+      } else {
+        const r = await this.batcher.enqueue(input, { ...work, tokens });
+        out = r.output;
+        batch = { id: r.batchId, size: r.batchSize, queue_wait_ms: r.queueWaitMs };
+        metrics.queueWait.record(r.queueWaitMs);
+      }
     } catch (err) {
-      if (!(err instanceof CircuitOpenError)) {
-        this.d.breaker.record(acq, { ok: false, latencyMs: performance.now() - t0 });
-        this.d.metrics.backendFailures.inc();
+      const cause = err instanceof BatchError ? err.causeErr : err;
+      if (cause instanceof CircuitOpenError) return this.unavailable(key, cause.retryAfterMs);
+      if (breaker.currentState() === 'open' && !signal.aborted) {
+        const stale = cache.exact(key, true);
+        if (stale) return this.cached(stale, stale.stale);
       }
       throw err;
     }
+    signal.throwIfAborted();
+    if (work.deadline!() <= Date.now()) throw new DeadlineError();
+    const result = out.result;
+    const agrees = candidate?.response.label === result.label;
+    if (cacheEnabled && epoch === cache.generation && cfg.cache.enabled) {
+      if (vector)
+        cache.evaluate(candidate, agrees, (candidate?.response.score ?? result.score) - result.score);
+      cache.insert(key, vector, result);
+    }
+    return {
+      result,
+      source: 'model',
+      embedMs,
+      meta: {
+        batch,
+        backend: out.backend,
+        probe: probe || undefined,
+        cache: {
+          hit: false,
+          shadow: candidate ? { similarity: candidate.similarity, label_agrees: agrees } : undefined,
+        },
+      },
+    };
   }
 
-  async handle(text: string, requestId: string): Promise<HandleResult> {
-    const t0 = performance.now();
-    const { cfg, metrics } = this.d;
+  async handle(
+    text: string,
+    requestId: string,
+    signal?: AbortSignal,
+    timeoutMs = this.d.cfg.requestTimeoutMs,
+  ): Promise<HandleResult> {
+    const start = performance.now(),
+      deadline = Date.now() + timeoutMs;
+    const { metrics, cache, cfg, breaker } = this.d;
     metrics.requests.inc();
     metrics.rate.record();
-
-    const lf: Record<string, unknown> = { request_id: requestId };
-
-    // 1) Embed (needed for cache lookup and insertion).
-    let vector: Float32Array | null = null;
-    let embedMs = 0;
-    if (cfg.cache.enabled) {
-      try {
-        const e = await this.d.embeddings.embedOne(text);
-        vector = e.vector;
-        embedMs = e.ms;
-      } catch (err) {
-        lf.embed_error = err instanceof Error ? err.message : String(err);
-        this.d.log.warn({ request_id: requestId, err: lf.embed_error }, 'embed.failed — bypassing cache');
-      }
-    }
-    lf.embed_ms = embedMs;
-
-    // 2) Semantic cache.
-    if (vector) {
-      const outcome = this.d.cache.lookup(text, vector, 'normal');
-      if (outcome.hit) {
-        return this.respondCached(requestId, outcome.hit, { degraded: false, embedMs, t0, lf });
-      }
-      lf.cache_best_similarity = outcome.bestSimilarity;
-    }
-    lf.cache_hit = false;
-
-    // 3) Circuit breaker gate — fail fast, no batch-window delay when open.
-    const state = this.d.breaker.currentState();
-    lf.breaker_state = state;
-    if (state === 'open') {
-      return this.degrade(requestId, text, vector, new CircuitOpenError(this.d.breaker.retryAfterMs()), {
-        embedMs,
-        t0,
-        lf,
-      });
-    }
-    if (state === 'half_open') {
-      const acq = this.d.breaker.tryAcquire();
-      if (!acq.allowed) {
-        return this.degrade(
-          requestId,
-          text,
-          vector,
-          new CircuitOpenError(acq.retryAfterMs ?? cfg.breaker.cooldownMs),
-          { embedMs, t0, lf },
+    const log: Record<string, unknown> = { request_id: requestId };
+    const finish = (status: number, body: Record<string, unknown>, headers?: Record<string, string>) => {
+      const elapsed = performance.now() - start;
+      metrics.totalLatency.record(elapsed);
+      Object.assign(log, { status, total_ms: Math.round(elapsed), breaker_state: breaker.currentState() });
+      return { status, body, headers, logFields: log };
+    };
+    // Each gateway serves one model and preprocessing configuration.
+    const key = JSON.stringify([cfg.modelMode, cfg.modelId, cfg.modelRevision, 'sentiment-v1', text]);
+    try {
+      if (signal?.aborted) throw new CancelledError();
+      const hit = cache.exact(key);
+      let value: Prediction,
+        shared = false;
+      if (hit) value = this.cached(hit, false);
+      else {
+        const flight = this.flights.run(cache.generation + ':' + key, deadline, signal, (work) =>
+          this.compute(key, text, work),
         );
+        shared = flight.shared;
+        if (shared) metrics.coalesced.inc();
+        value = await flight.promise;
       }
-      return this.probe(acq, requestId, text, vector, { embedMs, t0, lf });
-    }
-
-    // 4) Normal path: dynamic batching.
-    try {
-      const r = await this.batcher.enqueue({ id: requestId, text });
-      if (vector) this.d.cache.insert(text, vector, r.output.result);
-      const totalMs = performance.now() - t0;
-      metrics.totalLatency.record(totalMs);
-      metrics.queueWait.record(r.queueWaitMs);
-      metrics.servedByModel.inc();
-      Object.assign(lf, {
-        source: 'model',
-        batch_id: r.batchId,
-        batch_size: r.batchSize,
-        batch_queue_wait_ms: r.queueWaitMs,
-        backend_inference_ms: r.output.backend.inference_ms,
-        backend_queue_wait_ms: r.output.backend.queue_wait_ms,
-        total_ms: Math.round(totalMs),
-        status: 200,
-      });
-      return {
-        status: 200,
-        body: {
-          id: requestId,
-          result: r.output.result,
-          meta: {
-            source: 'model',
-            batch: { id: r.batchId, size: r.batchSize, queue_wait_ms: r.queueWaitMs },
-            backend: r.output.backend,
-            cache: { hit: false, best_similarity: lf.cache_best_similarity ?? null },
-            breaker_state: 'closed',
-            latency: { total_ms: Math.round(totalMs), embed_ms: embedMs },
-          },
-        },
-        logFields: lf,
-      };
-    } catch (err) {
-      if (err instanceof QueueFullError) {
-        const totalMs = performance.now() - t0;
-        metrics.rejected429.inc();
-        metrics.totalLatency.record(totalMs);
-        Object.assign(lf, { status: 429, error: 'queue_full', total_ms: Math.round(totalMs) });
-        return {
-          status: 429,
-          body: {
-            error: 'queue_full',
-            message: err.message,
-            request_id: requestId,
-          },
-          headers: { 'retry-after': '1' },
-          logFields: lf,
-        };
-      }
-      return this.degrade(requestId, text, vector, err, { embedMs, t0, lf });
-    }
-  }
-
-  /** Half-open probe: a single-request batch sent directly, bypassing the batcher. */
-  private async probe(
-    acq: ReturnType<CircuitBreaker['tryAcquire']>,
-    requestId: string,
-    text: string,
-    vector: Float32Array | null,
-    ctx: { embedMs: number; t0: number; lf: Record<string, unknown> },
-  ): Promise<HandleResult> {
-    const { metrics } = this.d;
-    const batchId = `probe-${requestId}`;
-    const t = performance.now();
-    let resp;
-    try {
-      resp = await this.d.modelClient.inferBatch([{ id: requestId, text }], batchId);
-    } catch (err) {
-      this.d.breaker.record(acq, { ok: false, latencyMs: performance.now() - t });
-      metrics.backendFailures.inc();
-      ctx.lf.probe = true;
-      return this.degrade(requestId, text, vector, err, ctx);
-    }
-    const callMs = performance.now() - t;
-    this.d.breaker.record(acq, { ok: true, latencyMs: callMs });
-    metrics.backendCalls.inc();
-    metrics.modelCallLatency.record(callMs);
-    metrics.backendInferenceLatency.record(resp.inference_ms);
-    metrics.batchSizes.record(1);
-
-    const result = resp.outputs[0]?.result;
-    if (!result) {
-      return this.degrade(requestId, text, vector, new Error('probe response missing output'), ctx);
-    }
-    if (vector) this.d.cache.insert(text, vector, result);
-    const totalMs = performance.now() - ctx.t0;
-    metrics.totalLatency.record(totalMs);
-    metrics.servedByModel.inc();
-    Object.assign(ctx.lf, {
-      source: 'model',
-      probe: true,
-      batch_id: batchId,
-      batch_size: 1,
-      backend_inference_ms: resp.inference_ms,
-      total_ms: Math.round(totalMs),
-      status: 200,
-    });
-    return {
-      status: 200,
-      body: {
-        id: requestId,
-        result,
-        meta: {
-          source: 'model',
-          probe: true,
-          batch: { id: batchId, size: 1, queue_wait_ms: 0 },
-          backend: { inference_ms: resp.inference_ms, queue_wait_ms: resp.queue_wait_ms, model: resp.model },
-          cache: { hit: false, best_similarity: ctx.lf.cache_best_similarity ?? null },
-          breaker_state: 'half_open',
-          latency: { total_ms: Math.round(totalMs), embed_ms: ctx.embedMs },
-        },
-      },
-      logFields: ctx.lf,
-    };
-  }
-
-  /**
-   * Graceful degradation: when the model is unavailable (circuit open or the
-   * batch failed), try the cache once more with the relaxed degraded
-   * threshold (optionally accepting stale entries) before returning an error.
-   */
-  private degrade(
-    requestId: string,
-    text: string,
-    vector: Float32Array | null,
-    err: unknown,
-    ctx: { embedMs: number; t0: number; lf: Record<string, unknown> },
-  ): HandleResult {
-    const { cfg, metrics } = this.d;
-    const circuitOpen =
-      err instanceof CircuitOpenError ||
-      (err instanceof BatchError && err.causeErr instanceof CircuitOpenError);
-    const retryAfterMs = circuitOpen
-      ? err instanceof CircuitOpenError
-        ? err.retryAfterMs
-        : (err as BatchError & { causeErr: CircuitOpenError }).causeErr.retryAfterMs
-      : null;
-
-    if (vector && cfg.cache.enabled) {
-      const outcome = this.d.cache.lookup(text, vector, 'degraded');
-      if (outcome.hit) {
-        metrics.servedDegraded.inc();
-        ctx.lf.degraded_reason = circuitOpen ? 'circuit_open' : 'backend_error';
-        return this.respondCached(requestId, outcome.hit, {
-          degraded: true,
-          embedMs: ctx.embedMs,
-          t0: ctx.t0,
-          lf: ctx.lf,
-        });
-      }
-    }
-
-    const totalMs = performance.now() - ctx.t0;
-    metrics.totalLatency.record(totalMs);
-
-    if (circuitOpen) {
-      metrics.rejected503.inc();
-      Object.assign(ctx.lf, {
-        status: 503,
-        error: 'circuit_open',
-        retry_after_ms: retryAfterMs,
-        total_ms: Math.round(totalMs),
-      });
-      return {
-        status: 503,
-        body: {
-          error: 'circuit_open',
-          message:
-            'model backend circuit is open (backend failing or too slow) and no sufficiently similar cached response was available',
-          retry_after_ms: retryAfterMs,
-          request_id: requestId,
-        },
-        headers: { 'retry-after': String(Math.max(1, Math.ceil((retryAfterMs ?? 1000) / 1000))) },
-        logFields: ctx.lf,
-      };
-    }
-
-    metrics.errors502.inc();
-    const detail =
-      err instanceof BatchError
-        ? err.causeErr instanceof Error
-          ? err.causeErr.message
-          : String(err.causeErr)
-        : err instanceof Error
-          ? err.message
-          : String(err);
-    Object.assign(ctx.lf, {
-      status: 502,
-      error: 'model_backend_error',
-      error_detail: detail,
-      batch_id: err instanceof BatchError ? err.batchId : undefined,
-      total_ms: Math.round(totalMs),
-    });
-    return {
-      status: 502,
-      body: {
-        error: 'model_backend_error',
-        message: 'model backend call failed and no sufficiently similar cached response was available',
-        request_id: requestId,
-      },
-      logFields: ctx.lf,
-    };
-  }
-
-  private respondCached(
-    requestId: string,
-    hit: CacheHit,
-    ctx: { degraded: boolean; embedMs: number; t0: number; lf: Record<string, unknown> },
-  ): HandleResult {
-    const { metrics } = this.d;
-    const totalMs = performance.now() - ctx.t0;
-    metrics.totalLatency.record(totalMs);
-    metrics.servedByCache.inc();
-    const source = ctx.degraded ? 'cache_degraded' : 'cache';
-    Object.assign(ctx.lf, {
-      source,
-      cache_hit: true,
-      similarity: hit.similarity,
-      cache_age_ms: hit.ageMs,
-      cache_stale: hit.stale,
-      total_ms: Math.round(totalMs),
-      status: 200,
-    });
-    const body: Record<string, unknown> = {
-      id: requestId,
-      result: hit.response,
-      meta: {
+      const { source, result, meta, embedMs } = value;
+      if (source === 'cache') metrics.servedByCache.inc();
+      else if (source === 'cache_degraded') metrics.servedDegraded.inc();
+      else metrics.servedByModel.inc();
+      const degraded = source === 'cache_degraded';
+      Object.assign(log, {
         source,
-        cache: {
-          hit: true,
-          similarity: hit.similarity,
-          matched_key: hit.matchedKey,
-          age_ms: hit.ageMs,
-          stale: hit.stale,
+        shared,
+        embed_ms: embedMs,
+        batch: meta.batch,
+        backend: meta.backend,
+        cache: meta.cache,
+      });
+      return finish(
+        200,
+        {
+          id: requestId,
+          result,
+          ...(degraded ? { degraded: true, stale: true } : {}),
+          meta: {
+            ...meta,
+            source,
+            coalesced: shared,
+            breaker_state: breaker.currentState(),
+            latency: { total_ms: Math.round(performance.now() - start), embed_ms: embedMs },
+          },
         },
-        breaker_state: this.d.breaker.currentState(),
-        latency: { total_ms: Math.round(totalMs), embed_ms: ctx.embedMs },
-      },
-    };
-    if (ctx.degraded) {
-      (body.meta as Record<string, unknown>).warning =
-        'degraded response: model backend unavailable, served from semantic cache';
-      (body.meta as Record<string, unknown>).degraded_reason = ctx.lf.degraded_reason;
+        degraded ? { 'x-inference-degraded': 'true' } : undefined,
+      );
+    } catch (error) {
+      const err = error instanceof BatchError ? error.causeErr : error;
+      if (error instanceof BatchError) log.batch_id = error.batchId;
+      const fail = (status: number, code: string, retry?: number) => {
+        log.error = code;
+        return finish(
+          status,
+          { request_id: requestId, error: code, retry_after_ms: retry },
+          retry === undefined ? undefined : { 'retry-after': String(Math.max(1, Math.ceil(retry / 1000))) },
+        );
+      };
+      if (err instanceof CancelledError) {
+        metrics.cancelled.inc();
+        return fail(499, 'cancelled');
+      }
+      if (err instanceof DeadlineError) {
+        metrics.deadlineExceeded.inc();
+        return fail(504, 'deadline_exceeded');
+      }
+      if (err instanceof TokenBudgetError) {
+        metrics.tooLarge.inc();
+        return fail(413, 'token_budget_exceeded');
+      }
+      if (err instanceof QueueFullError || (err instanceof BackendHttpError && err.status === 429)) {
+        metrics.rejected429.inc();
+        return fail(429, 'queue_full', 1000);
+      }
+      if (err instanceof CircuitOpenError) {
+        metrics.rejected503.inc();
+        return fail(503, 'circuit_open', err.retryAfterMs);
+      }
+      metrics.errors502.inc();
+      log.error_detail = err instanceof Error ? err.message : 'unknown backend failure';
+      return fail(502, 'model_backend_error');
     }
-    return { status: 200, body, logFields: ctx.lf };
   }
 }

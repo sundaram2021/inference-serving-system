@@ -1,4 +1,4 @@
-.PHONY: up down install build test loadtest clean
+.PHONY: up down install build test loadtest clean test-real bench-real demo
 
 ## Start the full system (gateway + model backend) in one command
 up:
@@ -9,8 +9,8 @@ down:
 
 ## Local development without Docker
 install:
-	cd services/model-backend && npm install
-	cd services/gateway && npm install
+	cd services/model-backend && npm ci
+	cd services/gateway && npm ci
 
 build:
 	cd services/model-backend && npm run build
@@ -20,9 +20,18 @@ test:
 	cd services/model-backend && npm test
 	cd services/gateway && npm test
 
-## Run the phased load test against a running system (docker or local)
-loadtest:
-	node loadtest/run.mjs
+## Run real models on temporary loopback ports
+test-real: build
+	node --test loadtest/real.test.mjs
+
+bench-real: build
+	MODEL_MODE=real node loadtest/local.mjs --phase matrix --rounds 3
+
+loadtest: build
+	node loadtest/local.mjs
+
+demo:
+	docker compose -f docker-compose.yml -f docker-compose.demo.yml up --build --abort-on-container-exit --exit-code-from loadtest
 
 clean:
 	rm -rf services/gateway/dist services/model-backend/dist

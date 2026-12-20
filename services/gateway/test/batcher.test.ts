@@ -24,10 +24,13 @@ afterEach(() => {
 describe('DynamicBatcher', () => {
   it('batches requests arriving within the window into one dispatch', async () => {
     const calls: string[][] = [];
-    const b = new DynamicBatcher<string, string>(async (inputs) => {
-      calls.push(inputs);
-      return inputs.map((i) => `out:${i}`);
-    }, opts({ windowMs: 50, maxBatchSize: 10 }));
+    const b = new DynamicBatcher<string, string>(
+      async (inputs) => {
+        calls.push(inputs);
+        return inputs.map((i) => `out:${i}`);
+      },
+      opts({ windowMs: 50, maxBatchSize: 10 }),
+    );
 
     const p1 = b.enqueue('a');
     const p2 = b.enqueue('b');
@@ -47,10 +50,13 @@ describe('DynamicBatcher', () => {
 
   it('dispatches immediately when the batch is full, without waiting out the window', async () => {
     const calls: string[][] = [];
-    const b = new DynamicBatcher<string, string>(async (inputs) => {
-      calls.push(inputs);
-      return inputs.map((i) => `out:${i}`);
-    }, opts({ windowMs: 10_000, maxBatchSize: 2 }));
+    const b = new DynamicBatcher<string, string>(
+      async (inputs) => {
+        calls.push(inputs);
+        return inputs.map((i) => `out:${i}`);
+      },
+      opts({ windowMs: 10_000, maxBatchSize: 2 }),
+    );
 
     const p1 = b.enqueue('a');
     const p2 = b.enqueue('b');
@@ -141,9 +147,12 @@ describe('DynamicBatcher', () => {
   });
 
   it('propagates a batch failure to every member as BatchError', async () => {
-    const b = new DynamicBatcher<string, string>(async () => {
-      throw new Error('backend exploded');
-    }, opts({ windowMs: 10, maxBatchSize: 10 }));
+    const b = new DynamicBatcher<string, string>(
+      async () => {
+        throw new Error('backend exploded');
+      },
+      opts({ windowMs: 10, maxBatchSize: 10 }),
+    );
 
     // attach handlers immediately so the rejection is always observed
     const e1 = b.enqueue('a').then(
@@ -164,7 +173,10 @@ describe('DynamicBatcher', () => {
   });
 
   it('rejects the batch if the handler returns a mismatched output count', async () => {
-    const b = new DynamicBatcher<string, string>(async () => ['only-one'], opts({ windowMs: 5, maxBatchSize: 10 }));
+    const b = new DynamicBatcher<string, string>(
+      async () => ['only-one'],
+      opts({ windowMs: 5, maxBatchSize: 10 }),
+    );
     const e1 = b.enqueue('a').then(
       () => null,
       (e) => e,
@@ -188,4 +200,86 @@ describe('DynamicBatcher', () => {
     expect(r.queueWaitMs).toBeGreaterThanOrEqual(35);
     expect(r.queueWaitMs).toBeLessThan(500);
   });
+});
+
+describe('scheduling budgets', () => {
+  it('separates length buckets and caps padded tokens, including uneven lengths', async () => {
+    const batches: number[][] = [];
+    const b = new DynamicBatcher<number, number>(
+      async (xs) => {
+        batches.push(xs);
+        return xs;
+      },
+      opts({ maxPaddedTokens: 128 }),
+    );
+    const p = [7, 40, 64, 16, 97, 60].map((tokens) => b.enqueue(tokens, { tokens }));
+    await vi.advanceTimersByTimeAsync(51);
+    expect((await Promise.all(p)).map((x) => x.output)).toEqual([7, 40, 64, 16, 97, 60]);
+    expect(batches).toContainEqual([7, 16]);
+    expect(batches).toContainEqual([40, 64]);
+    for (const batch of batches) expect(Math.max(...batch) * batch.length).toBeLessThanOrEqual(128);
+    await expect(b.enqueue(129, { tokens: 129 })).rejects.toThrow('budget');
+  });
+  it('releases an idle item and adapts to a burst', async () => {
+    const b = new DynamicBatcher<number, number>(async (x) => x, opts({ adaptive: true }));
+    const a = b.enqueue(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect((await a).queueWaitMs).toBe(1);
+    const burst = [1, 2, 3, 4].map((n) => b.enqueue(n));
+    expect((await Promise.all(burst)).map((x) => x.batchSize)).toEqual([4, 4, 4, 4]);
+  });
+  it('dispatches ahead of the oldest deadline even in a long window', async () => {
+    const b = new DynamicBatcher<number, number>(async (x) => x, opts({ windowMs: 500 }));
+    const end = Date.now() + 10;
+    const a = b.enqueue(1, { deadline: () => end });
+    await vi.advanceTimersByTimeAsync(9);
+    expect((await a).queueWaitMs).toBe(9);
+  });
+  it('removes a cancelled item while all slots are busy', async () => {
+    let release!: () => void;
+    const b = new DynamicBatcher<number, number>(
+      (xs) => new Promise((r) => (release = () => r(xs))),
+      opts({ maxBatchSize: 1, maxConcurrentBatches: 1 }),
+    );
+    const a = b.enqueue(1);
+    const c = new AbortController();
+    const pending = b.enqueue(2, { signal: c.signal });
+    c.abort();
+    await expect(pending).rejects.toThrow();
+    expect(b.stats().queueDepth).toBe(0);
+    release();
+    await a;
+  });
+});
+
+it('a half-full fast burst can wait past the small-batch cap but still respects the configured ceiling', async () => {
+  const b = new DynamicBatcher<number, number>(
+    async (xs) => {
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      return xs;
+    },
+    opts({ maxBatchSize: 8, adaptive: true, windowMs: 20 }),
+  );
+  const first = b.enqueue(1);
+  await vi.advanceTimersByTimeAsync(101);
+  await first;
+  const p = [b.enqueue(2), b.enqueue(3), b.enqueue(4), b.enqueue(5)];
+  await vi.advanceTimersByTimeAsync(121);
+  const results = await Promise.all(p);
+  expect(results[0]!.queueWaitMs).toBeGreaterThan(5);
+  expect(results[0]!.queueWaitMs).toBeLessThanOrEqual(20);
+});
+
+it('never keeps a busy bucket past the absolute window', async () => {
+  const b = new DynamicBatcher<number, number>(
+    async (xs) => xs,
+    opts({ adaptive: true, maxBatchSize: 32, windowMs: 5 }),
+  );
+  const ps = [b.enqueue(0), b.enqueue(1)];
+  for (let i = 2; i <= 5; i++) {
+    await vi.advanceTimersByTimeAsync(1);
+    ps.push(b.enqueue(i));
+  }
+  await vi.advanceTimersByTimeAsync(1);
+  expect((await Promise.all(ps))[0]!.queueWaitMs).toBe(5);
 });

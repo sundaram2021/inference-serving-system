@@ -29,7 +29,16 @@ export class TransformersEmbedder implements Embedder {
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       (env as any).cacheDir = this.cacheDir;
     }
-    this.extractor = await pipeline('feature-extraction', this.modelId, { dtype: 'q8' });
+    this.extractor = await pipeline('feature-extraction', this.modelId, {
+      dtype: 'q8',
+      revision:
+        process.env.EMBED_MODEL_REVISION ??
+        (this.modelId === 'Xenova/all-MiniLM-L6-v2' ? '751bff37182d3f1213fa05d7196b954e230abad9' : 'main'),
+    });
+  }
+
+  async close() {
+    await this.extractor?.dispose();
   }
 
   async embed(texts: string[]): Promise<Float32Array[]> {

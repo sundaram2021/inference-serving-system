@@ -16,7 +16,7 @@ const TEMPLATES = [
 /** Unique text per index — guarantees zero accidental cache hits. */
 export const uniqueText = (i) => TEMPLATES[i % TEMPLATES.length](i);
 
-/** Paraphrase pairs: seed is cached first, then the query SHOULD hit. */
+/** Candidate paraphrases for shadow evaluation against fresh predictions. */
 export const PARAPHRASE_PAIRS = [
   ['What is your refund policy for damaged items?', 'How do refunds work if my item arrived damaged?'],
   ['Reset my account password', 'I need to reset the password on my account'],
@@ -28,25 +28,40 @@ export const PARAPHRASE_PAIRS = [
   ['Where can I download my invoice?', 'How do I get a copy of my invoice?'],
 ];
 
-/** Trap pairs: seed is cached first, then the query MUST miss (wrong answer otherwise). */
+/** Adversarial pairs, including known high-cosine label flips. */
 export const TRAP_PAIRS = [
-  ["What's the weather like in Paris today?", "What's the weather like in London today?", 'entity swap (city)'],
+  [
+    'Overall, I am satisfied with the quality of this product.',
+    'Overall, I am not satisfied with the quality of this product.',
+    'negation',
+  ],
+  [
+    'I had a good experience using the app to track my order last week.',
+    'I had a bad experience using the app to track my order last week.',
+    'polarity',
+  ],
+  ['My order #4521 arrived damaged', 'My order #9930 arrived damaged', 'order id'],
+  [
+    'The headline promised a good deal. '.repeat(45) + 'The product is excellent.',
+    'The headline promised a good deal. '.repeat(45) + 'The product is terrible.',
+    'shared prefix',
+  ],
+  [
+    'Delivery was fast but the packaging was terrible.',
+    'Delivery was slow but the packaging was excellent.',
+    'mixed sentiment',
+  ],
+  [
+    "What's the weather like in Paris today?",
+    "What's the weather like in London today?",
+    'entity swap (city)',
+  ],
   ['Cancel my subscription immediately', 'Upgrade my subscription immediately', 'intent flip'],
   ['How do I delete my account?', 'How do I create an account?', 'intent flip'],
-  ['How long does shipping take to Canada?', 'How long does shipping take to Japan?', 'entity swap (country)'],
+  [
+    'How long does shipping take to Canada?',
+    'How long does shipping take to Japan?',
+    'entity swap (country)',
+  ],
   ['Track my order', 'Tell me a joke about cats', 'unrelated'],
-];
-
-/** Texts seeded before the breaker demo so degraded mode has something to serve. */
-export const BREAKER_SEEDS = [
-  'What is the status of the payments service?',
-  'Summarize the latest deployment incident',
-  'Is the checkout API healthy right now?',
-];
-
-/** Queries sent while the circuit is open — paraphrases of the seeds. */
-export const BREAKER_DEGRADED_QUERIES = [
-  'What is the current status of the payments service?',
-  'Give me a summary of the latest deployment incident',
-  'Is the checkout API currently healthy?',
 ];

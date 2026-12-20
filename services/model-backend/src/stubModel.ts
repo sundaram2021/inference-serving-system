@@ -17,6 +17,7 @@
  * repeated/paraphrased requests are stable, which makes semantic-cache
  * verification meaningful.
  */
+import { setTimeout as sleep } from 'node:timers/promises';
 import { Semaphore } from './semaphore.js';
 import type { FaultInjector } from './faults.js';
 
@@ -39,13 +40,47 @@ export interface BatchOutput {
 }
 
 const POSITIVE = new Set([
-  'good', 'great', 'love', 'excellent', 'amazing', 'happy', 'wonderful', 'fantastic',
-  'perfect', 'best', 'awesome', 'nice', 'thanks', 'thank', 'helpful', 'fast', 'easy', 'works',
+  'good',
+  'great',
+  'love',
+  'excellent',
+  'amazing',
+  'happy',
+  'wonderful',
+  'fantastic',
+  'perfect',
+  'best',
+  'awesome',
+  'nice',
+  'thanks',
+  'thank',
+  'helpful',
+  'fast',
+  'easy',
+  'works',
 ]);
 const NEGATIVE = new Set([
-  'bad', 'terrible', 'hate', 'awful', 'horrible', 'angry', 'broken', 'damaged', 'slow',
-  'worst', 'refund', 'cancel', 'failed', 'error', 'crash', 'crashes', 'frustrated',
-  'disappointed', 'useless', 'never', 'late',
+  'bad',
+  'terrible',
+  'hate',
+  'awful',
+  'horrible',
+  'angry',
+  'broken',
+  'damaged',
+  'slow',
+  'worst',
+  'refund',
+  'cancel',
+  'failed',
+  'error',
+  'crash',
+  'crashes',
+  'frustrated',
+  'disappointed',
+  'useless',
+  'never',
+  'late',
 ]);
 
 export function fnv1a(str: string): number {
@@ -70,8 +105,6 @@ function clamp(v: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, v));
 }
 
-const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
-
 export interface StubOptions {
   baseMs: number;
   perItemMs: number;
@@ -87,8 +120,9 @@ export class StubModel {
     private cfg: StubOptions,
     private faults: FaultInjector,
     private rng: () => number = Math.random,
+    limit = 64,
   ) {
-    this.device = new Semaphore(cfg.concurrency);
+    this.device = new Semaphore(cfg.concurrency, limit);
   }
 
   get queueDepth(): number {
@@ -101,7 +135,10 @@ export class StubModel {
   }
 
   classify(text: string): ModelResult {
-    const words = text.toLowerCase().split(/[^a-z']+/).filter(Boolean);
+    const words = text
+      .toLowerCase()
+      .split(/[^a-z']+/)
+      .filter(Boolean);
     let pos = 0;
     let neg = 0;
     for (const w of words) {
@@ -130,14 +167,14 @@ export class StubModel {
     };
   }
 
-  async inferBatch(inputs: InferenceInput[]): Promise<BatchOutput> {
+  async inferBatch(inputs: InferenceInput[], signal?: AbortSignal): Promise<BatchOutput> {
     const queuedAt = performance.now();
-    await this.device.acquire();
+    await this.device.acquire(signal);
     const queueWaitMs = Math.round(performance.now() - queuedAt);
     try {
       this.faults.maybeFail(this.rng);
       const inferenceMs = this.computeMs(inputs.length) + this.faults.extraLatencyMsNow();
-      await sleep(inferenceMs);
+      await sleep(inferenceMs, undefined, { signal });
       return {
         outputs: inputs.map((i) => ({ id: i.id, result: this.classify(i.text) })),
         inferenceMs,

@@ -4,6 +4,7 @@ export interface Embedder {
   readonly name: string;
   readonly dims: number;
   init(): Promise<void>;
+  close?(): Promise<void>;
   /** Embed a batch of texts into L2-normalized vectors (cosine == dot). */
   embed(texts: string[]): Promise<Float32Array[]>;
 }

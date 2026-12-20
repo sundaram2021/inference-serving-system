@@ -1,3 +1,4 @@
+import { BackendBusyError } from './semaphore.js';
 import Fastify, { type FastifyInstance } from 'fastify';
 import { loadConfig, type BackendConfig } from './config.js';
 import { createLogger, type Logger } from './logger.js';
@@ -31,19 +32,23 @@ export async function buildBackend(overrides: Partial<BackendConfig> = {}): Prom
 
   let model: StubModel | RealModel;
   if (cfg.mode === 'real') {
-    const real = new RealModel(cfg.real.modelId, faults);
+    const real = new RealModel(cfg.real.modelId, faults, cfg.revision, cfg.maxQueue);
     log.info({ model: cfg.real.modelId }, 'model.loading');
     await real.init();
     log.info({ model: cfg.real.modelId }, 'model.ready');
     model = real;
   } else {
-    model = new StubModel(cfg.stub, faults);
+    model = new StubModel(cfg.stub, faults, Math.random, cfg.maxQueue);
     log.info({ model: model.name, ...cfg.stub }, 'model.ready (stub)');
   }
 
   const app = Fastify({ logger: false, bodyLimit: 8 * 1024 * 1024 });
 
-  const stats = { batches: 0, items: 0, failures: 0 };
+  if (model instanceof RealModel) {
+    const real = model;
+    app.addHook('onClose', async () => real.close());
+  }
+  const stats = { batches: 0, items: 0, failures: 0, cancelled: 0, rejected: 0 };
 
   app.post(
     '/infer',
@@ -75,9 +80,14 @@ export async function buildBackend(overrides: Partial<BackendConfig> = {}): Prom
     },
     async (req, reply) => {
       const body = req.body as InferBody;
+      const controller = new AbortController();
+      const disconnect = () => {
+        if (!reply.raw.writableEnded) controller.abort();
+      };
+      reply.raw.once('close', disconnect);
       const t0 = performance.now();
       try {
-        const out = await model.inferBatch(body.inputs);
+        const out = await model.inferBatch(body.inputs, controller.signal);
         stats.batches++;
         stats.items += body.inputs.length;
         log.info(
@@ -93,19 +103,30 @@ export async function buildBackend(overrides: Partial<BackendConfig> = {}): Prom
         return {
           batch_id: body.batch_id ?? null,
           model: model.name,
+          revision: cfg.mode === 'real' ? cfg.revision : undefined,
           batch_size: body.inputs.length,
           inference_ms: out.inferenceMs,
           queue_wait_ms: out.queueWaitMs,
           outputs: out.outputs,
         };
       } catch (err) {
+        if (controller.signal.aborted) {
+          stats.cancelled++;
+          return;
+        }
+        if (err instanceof BackendBusyError) {
+          stats.rejected++;
+          return reply.code(429).send({ error: 'device_queue_full' });
+        }
         stats.failures++;
         const message = err instanceof Error ? err.message : String(err);
         log.error(
           { batch_id: body.batch_id ?? null, batch_size: body.inputs.length, err: message },
           'batch.failed',
         );
-        return reply.code(500).send({ error: 'inference_failed', message });
+        return reply.code(500).send({ error: 'inference_failed' });
+      } finally {
+        reply.raw.off('close', disconnect);
       }
     },
   );
@@ -114,32 +135,35 @@ export async function buildBackend(overrides: Partial<BackendConfig> = {}): Prom
     status: 'ok',
     model: model.name,
     mode: cfg.mode,
-    fault: faults.current(),
+    queue_depth: model.queueDepth,
+    fault: cfg.faultEnabled ? faults.current() : undefined,
     stats,
   }));
 
-  // ---- Fault-injection admin API (used by the load test / demos) ----
-  app.post('/admin/fault', async (req, reply) => {
-    const body = (req.body ?? {}) as {
-      mode?: FaultMode;
-      error_rate?: number;
-      extra_latency_ms?: number;
-      duration_ms?: number;
-    };
-    const mode = body.mode ?? 'none';
-    if (!['none', 'error', 'slow'].includes(mode)) {
-      return reply.code(400).send({ error: 'bad_request', message: `unknown fault mode: ${mode}` });
-    }
-    const state = faults.set(mode, {
-      errorRate: body.error_rate,
-      extraLatencyMs: body.extra_latency_ms,
-      durationMs: body.duration_ms,
+  if (cfg.faultEnabled) {
+    // ---- Fault-injection admin API (used by the load test / demos) ----
+    app.post('/admin/fault', async (req, reply) => {
+      const body = (req.body ?? {}) as {
+        mode?: FaultMode;
+        error_rate?: number;
+        extra_latency_ms?: number;
+        duration_ms?: number;
+      };
+      const mode = body.mode ?? 'none';
+      if (!['none', 'error', 'slow'].includes(mode)) {
+        return reply.code(400).send({ error: 'bad_request', message: `unknown fault mode: ${mode}` });
+      }
+      const state = faults.set(mode, {
+        errorRate: body.error_rate,
+        extraLatencyMs: body.extra_latency_ms,
+        durationMs: body.duration_ms,
+      });
+      log.warn({ fault: state }, 'fault.set');
+      return state;
     });
-    log.warn({ fault: state }, 'fault.set');
-    return state;
-  });
 
-  app.get('/admin/fault', async () => faults.current());
+    app.get('/admin/fault', async () => faults.current());
+  }
 
   return { app, cfg, log, faults, modelName: model.name };
 }

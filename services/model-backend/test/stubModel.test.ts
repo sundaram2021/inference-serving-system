@@ -85,3 +85,23 @@ describe('gaussian', () => {
     expect(Math.abs(sum / n)).toBeLessThan(0.1);
   });
 });
+
+it('bounds and cancels device waiters without leaking permits', async () => {
+  const m = new StubModel(
+    { baseMs: 50, perItemMs: 0, jitterStdMs: 0, concurrency: 1 },
+    new FaultInjector(),
+    Math.random,
+    1,
+  );
+  const input = [{ id: 'a', text: 'example' }];
+  const first = m.inferBatch(input);
+  const c = new AbortController();
+  const pending = m.inferBatch(input, c.signal);
+  expect(m.queueDepth).toBe(1);
+  await expect(m.inferBatch(input)).rejects.toThrow('device queue full');
+  c.abort();
+  await expect(pending).rejects.toThrow();
+  expect(m.queueDepth).toBe(0);
+  await first;
+  await expect(m.inferBatch(input)).resolves.toBeDefined();
+});

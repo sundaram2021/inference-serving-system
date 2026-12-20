@@ -14,6 +14,7 @@ export interface ModelResult {
 
 export interface BackendBatchResponse {
   batch_id: string | null;
+  revision?: string;
   model: string;
   batch_size: number;
   /** Pure inference time reported by the backend (excludes its own queueing). */

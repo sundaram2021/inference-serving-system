@@ -1,153 +1,120 @@
-import { describe, expect, it } from 'vitest';
-import { SemanticCache, type CacheOptions } from '../src/cache/semanticCache.js';
-import { l2normalize } from '../src/embedding/embedder.js';
+import { describe, it, expect } from 'vitest';
+import { SemanticCache } from '../src/cache/semanticCache.js';
 
-const defaults: CacheOptions = {
-  enabled: true,
-  similarityThreshold: 0.9,
-  ttlMs: 1_000,
-  maxSize: 3,
-  degradedThreshold: 0.8,
-  serveStaleWhenOpen: true,
-  staleGraceFactor: 3,
-};
-
-/** Build a unit vector at a chosen cosine similarity to the base e1 vector. */
-const vecAt = (cos: number): Float32Array => {
-  const v = new Float32Array(4);
-  v[0] = cos;
-  v[1] = Math.sqrt(Math.max(0, 1 - cos * cos));
-  return l2normalize(v);
-};
-const e1 = vecAt(1);
-
-const mk = (over: Partial<CacheOptions> = {}) => {
-  const o = { ...defaults, ...over };
-  let t = 1_000_000;
-  const cache = new SemanticCache(
-    () => o,
-    () => t,
+const v = (x: number) => new Float32Array([x, Math.sqrt(1 - x * x)]);
+function setup() {
+  let now = 0;
+  const opts = {
+    enabled: true,
+    similarityThreshold: 0.9,
+    ttlMs: 1000,
+    maxSize: 2,
+    serveStaleWhenOpen: true,
+    staleGraceFactor: 3,
+  };
+  const cache = new SemanticCache<string>(
+    () => opts,
+    () => now,
   );
-  return { cache, o, tick: (ms: number) => (t += ms) };
-};
-
-describe('SemanticCache', () => {
-  it('returns semantically similar entries above the threshold, not just exact matches', () => {
-    const { cache } = mk({ similarityThreshold: 0.9 });
-    cache.insert('what is the refund policy', e1, { answer: 42 });
-
-    const near = cache.lookup('refund policy question, reworded', vecAt(0.95));
-    expect(near.hit).not.toBeNull();
-    expect(near.hit?.similarity).toBeCloseTo(0.95, 2);
-    expect(near.hit?.response).toEqual({ answer: 42 });
-
-    const far = cache.lookup('completely unrelated', vecAt(0.5));
-    expect(far.hit).toBeNull();
-    expect(far.bestSimilarity).toBeCloseTo(0.5, 2);
+  return { cache, opts, tick: (ms: number) => (now += ms) };
+}
+describe('exact cache and read-only similarity candidates', () => {
+  it('keeps raw inputs distinct even for identical vectors', () => {
+    const { cache } = setup();
+    cache.insert('Hello World', v(1), 'one');
+    expect(cache.exact('hello world')).toBeNull();
+    expect(cache.exact('Hello  World')).toBeNull();
+    expect(cache.candidate(v(1))?.response).toBe('one');
+    expect(cache.snapshot().hits).toBe(0);
   });
-
-  it('misses just below the threshold and hits just above it', () => {
-    const { cache } = mk({ similarityThreshold: 0.9 });
-    cache.insert('seed', e1, 'resp');
-    // margins sized above float32 rounding error (~1e-7 at this scale)
-    expect(cache.lookup('q', vecAt(0.8995)).hit).toBeNull();
-    expect(cache.lookup('q', vecAt(0.9005)).hit).not.toBeNull();
+  it('finds the closest neighbor above threshold', () => {
+    const { cache } = setup();
+    cache.insert('a', v(0.98), 'A');
+    cache.insert('b', v(0.94), 'B');
+    expect(cache.candidate(v(1))?.response).toBe('A');
   });
-
-  it('exact-text fast path hits with similarity 1.0 regardless of scan', () => {
-    const { cache } = mk();
-    cache.insert('Hello   World', e1, 'resp');
-    const out = cache.lookup('  hello world ', e1); // normalization: trim/case/whitespace
-    expect(out.hit?.similarity).toBe(1);
+  it('misses below threshold', () => {
+    const { cache } = setup();
+    cache.insert('a', v(0.8999), 'A');
+    expect(cache.candidate(v(1))).toBeNull();
   });
-
-  it('expires entries after TTL in normal mode', () => {
-    const { cache, tick } = mk({ ttlMs: 1_000 });
-    cache.insert('seed', e1, 'resp');
-    tick(1_001);
-    expect(cache.lookup('seed', e1, 'normal').hit).toBeNull();
+  it('supports vector-free entries and never exposes the key', () => {
+    const { cache } = setup();
+    cache.insert('a', null, 'one');
+    expect(cache.exact('a')).toEqual({ response: 'one', similarity: 1, ageMs: 0, stale: false });
+    expect(cache.candidate(v(1))).toBeNull();
   });
-
-  it('degraded mode serves stale entries within the grace window and flags them', () => {
-    const { cache, tick } = mk({ ttlMs: 1_000, staleGraceFactor: 3, degradedThreshold: 0.8 });
-    cache.insert('seed', e1, 'resp');
-    tick(1_500); // expired, within grace (3s)
-    const out = cache.lookup('seed', e1, 'degraded');
-    expect(out.hit).not.toBeNull();
-    expect(out.hit?.stale).toBe(true);
-
-    tick(2_000); // now past grace (3.5s > 3s) — gone even for degraded
-    expect(cache.lookup('seed', e1, 'degraded').hit).toBeNull();
+  it('allows stale exact answers only during grace and by opt-in', () => {
+    const { cache, tick, opts } = setup();
+    cache.insert('a', v(1), 'A');
+    tick(1001);
+    expect(cache.exact('a')).toBeNull();
+    expect(cache.candidate(v(1))).toBeNull();
+    expect(cache.exact('b', true)).toBeNull();
+    expect(cache.exact('a', true)?.stale).toBe(true);
+    opts.serveStaleWhenOpen = false;
+    expect(cache.exact('a', true)).toBeNull();
+    opts.serveStaleWhenOpen = true;
+    tick(2000);
+    expect(cache.exact('a', true)).toBeNull();
   });
-
-  it('degraded mode uses the relaxed threshold', () => {
-    const { cache } = mk({ similarityThreshold: 0.9, degradedThreshold: 0.8 });
-    cache.insert('seed', e1, 'resp');
-    const v = vecAt(0.85);
-    expect(cache.lookup('q', v, 'normal').hit).toBeNull();
-    expect(cache.lookup('q', v, 'degraded').hit).not.toBeNull();
+  it('evicts LRU and candidate scans do not touch recency', () => {
+    const { cache } = setup();
+    cache.insert('a', v(1), 'A');
+    cache.insert('b', v(0), 'B');
+    cache.exact('a');
+    cache.candidate(v(0));
+    cache.insert('c', null, 'C');
+    expect(cache.exact('b')).toBeNull();
+    expect(cache.exact('a')?.response).toBe('A');
+    expect(cache.snapshot().evictions_lru).toBe(1);
   });
-
-  it('evicts least-recently-used entries at maxSize', () => {
-    const { cache } = mk({ maxSize: 3, similarityThreshold: 0.99 });
-    const va = l2normalize(new Float32Array([1, 0, 0, 0]));
-    const vb = l2normalize(new Float32Array([0, 1, 0, 0]));
-    const vc = l2normalize(new Float32Array([0, 0, 1, 0]));
-    const vd = l2normalize(new Float32Array([0, 0, 0, 1]));
-    cache.insert('a', va, 'A');
-    cache.insert('b', vb, 'B');
-    cache.insert('c', vc, 'C');
-    // touch 'a' so 'b' becomes LRU
-    expect(cache.lookup('a', va).hit).not.toBeNull();
-    cache.insert('d', vd, 'D'); // evicts 'b'
-    expect(cache.size).toBe(3);
-    expect(cache.lookup('b', vb).hit).toBeNull();
-    expect(cache.lookup('a', va).hit).not.toBeNull();
-    expect(cache.lookup('d', vd).hit).not.toBeNull();
-    expect((cache.snapshot() as { evictions_lru: number }).evictions_lru).toBe(1);
-  });
-
-  it('re-inserting the same key refreshes it instead of duplicating', () => {
-    const { cache, tick } = mk({ ttlMs: 1_000 });
-    cache.insert('seed', e1, 'old');
+  it('refreshes the same key without eviction', () => {
+    const { cache, tick } = setup();
+    cache.insert('a', null, 'A');
     tick(900);
-    cache.insert('seed', e1, 'new');
-    tick(900); // 1800 since first insert, but only 900 since refresh
-    const out = cache.lookup('seed', e1);
-    expect(out.hit?.response).toBe('new');
+    cache.insert('a', null, 'B');
+    tick(900);
     expect(cache.size).toBe(1);
+    expect(cache.exact('a')?.response).toBe('B');
   });
-
-  it('tracks hit-rate, similarity averages and calls saved', () => {
-    const { cache } = mk({ similarityThreshold: 0.9 });
-    cache.insert('seed', e1, 'resp');
-    cache.lookup('q1', vecAt(0.95)); // hit
-    cache.lookup('q2', vecAt(0.92)); // hit
-    cache.lookup('q3', vecAt(0.5)); // miss
-    const s = cache.snapshot() as Record<string, number>;
-    expect(s.hits).toBe(2);
-    expect(s.misses).toBe(1);
-    expect(s.hit_rate).toBeCloseTo(2 / 3, 3);
-    expect(s.avg_hit_similarity).toBeGreaterThan(0.9);
-    expect(s.estimated_model_calls_saved).toBe(2);
-    expect(s.avg_best_similarity_on_miss).toBeCloseTo(0.5, 2);
+  it('accounts for shadow disagreement separately from hit rate', () => {
+    const { cache } = setup();
+    cache.insert('a', v(1), 'A');
+    cache.evaluate(cache.candidate(v(1)), false, 0.4);
+    cache.evaluate(cache.candidate(v(0.95)), true, 0.2);
+    cache.evaluate(null, false, 0);
+    expect(cache.snapshot().shadow).toMatchObject({
+      coverage: 0.6667,
+      disagreement_rate: 0.5,
+      mean_absolute_score_delta: 0.3,
+    });
+    expect(cache.snapshot().hits).toBe(0);
+    cache.resetStats();
+    expect(cache.snapshot().shadow.evaluated).toBe(0);
   });
-
-  it('sweep removes only grace-expired entries', () => {
-    const { cache, tick } = mk({ ttlMs: 1_000, staleGraceFactor: 2 });
-    cache.insert('old', e1, 'resp');
-    tick(1_500);
-    cache.insert('fresh', vecAt(0), 'resp2');
-    expect(cache.sweep()).toBe(0); // 'old' expired but within grace (2s)
-    tick(600); // 'old' now 2.1s old — past grace
+  it('sweeps grace-expired entries only', () => {
+    const { cache, tick } = setup();
+    cache.insert('a', null, 'A');
+    tick(1500);
+    cache.insert('b', null, 'B');
+    expect(cache.sweep()).toBe(0);
+    tick(1600);
     expect(cache.sweep()).toBe(1);
-    expect(cache.size).toBe(1);
   });
-
-  it('disabled cache never hits or stores', () => {
-    const { cache } = mk({ enabled: false });
-    cache.insert('seed', e1, 'resp');
+  it('disables all access and storage', () => {
+    const { cache, opts } = setup();
+    opts.enabled = false;
+    cache.insert('a', v(1), 'A');
+    expect(cache.exact('a')).toBeNull();
     expect(cache.size).toBe(0);
-    expect(cache.lookup('seed', e1).hit).toBeNull();
+  });
+  it('invalidates pending insertions on clear', () => {
+    const { cache } = setup();
+    const epoch = cache.generation;
+    cache.insert('a', null, 'A');
+    cache.clear();
+    expect(cache.generation).toBeGreaterThan(epoch);
+    expect(cache.size).toBe(0);
   });
 });

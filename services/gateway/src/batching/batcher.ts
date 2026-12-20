@@ -1,158 +1,256 @@
-/**
- * Dynamic micro-batcher.
- *
- * Semantics:
- *  - The first request entering an empty queue opens a batching window
- *    (windowMs). When the window closes, everything queued is sealed into a
- *    batch and dispatched.
- *  - If the forming batch reaches maxBatchSize before the window closes, it
- *    is sealed and dispatched immediately (the window does not delay a full
- *    batch).
- *  - Sealed batches wait in a FIFO if maxConcurrentBatches are already in
- *    flight — new requests keep forming the *next* batch meanwhile. A request
- *    that arrives while a batch is mid-flight simply joins the next forming
- *    batch; it never joins an in-flight one.
- *  - Back-pressure: when the number of waiting requests (forming + sealed)
- *    reaches maxQueueDepth, new requests are rejected with QueueFullError
- *    (surfaced as HTTP 429) instead of growing an unbounded queue.
- *
- * Every member of a batch receives its own resolution: its individual output
- * on success, or a BatchError on failure. Callers never observe other
- * members' data.
- *
- * The same class powers both model-call batching and embedding micro-batching.
- */
-import { BatchError, QueueFullError } from '../errors.js';
+import { BatchError, DeadlineError, QueueFullError, TokenBudgetError } from '../errors.js';
 
 export interface BatcherOptions {
   windowMs: number;
   maxBatchSize: number;
   maxConcurrentBatches: number;
   maxQueueDepth: number;
+  adaptive?: boolean;
+  maxPaddedTokens?: number;
 }
 
-export interface BatchItemResult<TOut> {
-  output: TOut;
+export interface Work {
+  signal?: AbortSignal;
+  // May change when another caller shares this work.
+  deadline?: () => number;
+  tokens?: number;
+}
+
+export interface BatchItemResult<T> {
+  output: T;
   batchId: string;
   batchSize: number;
-  /** Time this item spent waiting between enqueue and dispatch. */
   queueWaitMs: number;
 }
 
 export interface BatcherHooks {
-  onDispatch?: (batchId: string, size: number) => void;
+  onDispatch?: (batchId: string, size: number, tokens: number, padded: number) => void;
   onSettle?: (batchId: string, size: number, ok: boolean, ms: number) => void;
   onReject?: () => void;
 }
 
-interface Pending<TIn, TOut> {
-  input: TIn;
-  enqueuedAt: number;
-  resolve: (r: BatchItemResult<TOut>) => void;
-  reject: (e: unknown) => void;
+interface Pending<I, O> extends Work {
+  input: I;
+  tokens: number;
+  at: number;
+  resolve: (r: BatchItemResult<O>) => void;
+  reject: (err: unknown) => void;
+  removeListener: () => void;
 }
 
-export type BatchHandler<TIn, TOut> = (inputs: TIn[], batchId: string) => Promise<TOut[]>;
+export type BatchHandler<I, O> = (inputs: I[], batchId: string, signal: AbortSignal) => Promise<O[]>;
 
-export class DynamicBatcher<TIn, TOut> {
-  private queue: Array<Pending<TIn, TOut>> = [];
-  private ready: Array<Array<Pending<TIn, TOut>>> = [];
-  private timer: NodeJS.Timeout | null = null;
+/** A slot always takes the oldest ready bucket. Age is anchored at the
+ * first arrival, so new traffic cannot keep extending a short batch. */
+export class DynamicBatcher<I, O> {
+  private buckets = new Map<number, Pending<I, O>[]>();
+  private timer?: NodeJS.Timeout;
+  private waiting = 0;
   private inFlight = 0;
   private seq = 0;
+  private serviceMs = 1;
+  private gapMs = Infinity;
+  private lastSize = 1;
+  private lastArrival?: number;
 
   constructor(
-    private readonly handler: BatchHandler<TIn, TOut>,
-    private readonly opts: () => BatcherOptions,
-    private readonly hooks: BatcherHooks = {},
+    private handler: BatchHandler<I, O>,
+    private opts: () => BatcherOptions,
+    private hooks: BatcherHooks = {},
   ) {}
 
-  stats(): { queueDepth: number; readyBatches: number; inFlight: number } {
+  stats() {
+    const now = Date.now();
+    const readyBatches = [...this.buckets.values()].filter((q) => this.plan(q).due <= now).length;
     return {
-      queueDepth: this.queue.length + this.ready.reduce((a, b) => a + b.length, 0),
-      readyBatches: this.ready.length,
+      queueDepth: this.waiting,
+      readyBatches,
       inFlight: this.inFlight,
+      lengthBuckets: this.buckets.size,
+      windowMs: this.window(),
+      estimatedServiceMs: Math.round(this.serviceMs),
     };
   }
 
-  enqueue(input: TIn): Promise<BatchItemResult<TOut>> {
+  enqueue(input: I, work: Work = {}): Promise<BatchItemResult<O>> {
     const o = this.opts();
-    const waiting = this.queue.length + this.ready.reduce((a, b) => a + b.length, 0);
-    if (waiting >= o.maxQueueDepth) {
+    const tokens = work.tokens ?? 1;
+    if (work.signal?.aborted) return Promise.reject(work.signal.reason);
+    if ((work.deadline?.() ?? Infinity) <= Date.now()) return Promise.reject(new DeadlineError());
+    if (tokens > (o.maxPaddedTokens ?? Infinity)) return Promise.reject(new TokenBudgetError());
+    if (this.waiting >= o.maxQueueDepth) {
       this.hooks.onReject?.();
-      return Promise.reject(
-        new QueueFullError(`request queue is full (${waiting}/${o.maxQueueDepth} waiting)`),
-      );
+      return Promise.reject(new QueueFullError());
     }
-    return new Promise<BatchItemResult<TOut>>((resolve, reject) => {
-      this.queue.push({ input, enqueuedAt: Date.now(), resolve, reject });
-      if (this.queue.length >= o.maxBatchSize) {
-        // Full batch: dispatch immediately, don't wait out the window.
-        this.seal();
-      } else if (!this.timer) {
-        // First request of a new batch opens the window.
-        this.timer = setTimeout(() => this.seal(), o.windowMs);
-      }
+    const at = Date.now();
+    if (this.lastArrival !== undefined) {
+      const gap = at - this.lastArrival;
+      this.gapMs =
+        !Number.isFinite(this.gapMs) || gap > o.windowMs * 4
+          ? gap
+          : 0.5 * Math.min(10, this.gapMs) + 0.5 * gap;
+    }
+    this.lastArrival = at;
+    const key = Math.ceil(Math.log2(Math.max(32, tokens)));
+    const q = this.buckets.get(key) ?? [];
+    this.buckets.set(key, q);
+    return new Promise((resolve, reject) => {
+      const item: Pending<I, O> = {
+        ...work,
+        input,
+        tokens,
+        at,
+        resolve,
+        reject,
+        removeListener: () => work.signal?.removeEventListener('abort', abort),
+      };
+      const abort = () => {
+        const i = q.indexOf(item);
+        if (i < 0) return;
+        q.splice(i, 1);
+        this.waiting--;
+        if (!q.length) this.buckets.delete(key);
+        reject(work.signal?.reason);
+        this.reschedule();
+      };
+      work.signal?.addEventListener('abort', abort, { once: true });
+      q.push(item);
+      this.waiting++;
+      this.reschedule();
     });
   }
 
-  /** Seal everything currently queued into ready batches (chunked to maxBatchSize). */
-  private seal(): void {
-    if (this.timer) {
-      clearTimeout(this.timer);
-      this.timer = null;
-    }
+  private window(depth = this.waiting) {
     const o = this.opts();
-    while (this.queue.length > 0) {
-      this.ready.push(this.queue.splice(0, Math.max(1, o.maxBatchSize)));
-    }
-    this.pump();
+    if (!o.adaptive) return o.windowMs;
+    // Coalesce for one tick on an idle device. Small batches get a short
+    // wait. Once half full, give a fast burst time to fill the remainder.
+    // All three limits apply to the age of the first item in this bucket.
+    if (
+      !this.inFlight &&
+      depth <= 1 &&
+      this.gapMs > 1 &&
+      (this.lastSize === 1 || this.gapMs > this.serviceMs * 2)
+    )
+      return Math.min(1, o.windowMs);
+    const burst = depth * 2 >= o.maxBatchSize && this.gapMs <= 2;
+    const budget = burst ? o.windowMs : Math.min(5, o.windowMs);
+    const serviceLimit = Math.max(2, Math.ceil(this.serviceMs / 4));
+    return Math.min(budget, serviceLimit);
   }
 
-  /** Dispatch ready batches while concurrency slots are available. */
-  private pump(): void {
+  private plan(q: Pending<I, O>[]) {
     const o = this.opts();
-    while (this.inFlight < o.maxConcurrentBatches && this.ready.length > 0) {
-      const batch = this.ready.shift();
-      if (!batch || batch.length === 0) continue;
+    let count = 0,
+      longest = 0,
+      tokens = 0;
+    const first = q[0]!.at;
+    let due = first + this.window(q.length);
+    // A burst can take several event-loop turns to tokenize. Stop on a
+    // short quiet period or at the absolute cap, whichever comes first.
+    if (o.adaptive && q.length > 1) {
+      const quietMs = Math.min(5, Math.max(2, Math.ceil(this.serviceMs / 4)));
+      due = Math.min(first + o.windowMs, Math.max(due, q[q.length - 1]!.at + quietMs));
+    }
+    const cap = o.maxPaddedTokens ?? Infinity;
+    for (const p of q) {
+      const next = Math.max(longest, p.tokens);
+      if ((count + 1) * next > cap) {
+        due = 0;
+        break;
+      }
+      longest = next;
+      count++;
+      tokens += p.tokens;
+      due = Math.min(due, (p.deadline?.() ?? Infinity) - Math.ceil(this.serviceMs));
+      if (count >= o.maxBatchSize || (count + 1) * longest > cap) {
+        due = 0;
+        break;
+      }
+    }
+    return { count, due, tokens, padded: count * longest };
+  }
+
+  reschedule() {
+    clearTimeout(this.timer);
+    if (this.inFlight >= this.opts().maxConcurrentBatches) return;
+    const now = Date.now();
+    // Caller timers handle expiry even when every slot is occupied. Check
+    // again here in case CPU work delayed their delivery.
+    for (const [key, q] of this.buckets) {
+      for (let i = q.length - 1; i >= 0; i--) {
+        const p = q[i]!;
+        if ((p.deadline?.() ?? Infinity) > now) continue;
+        q.splice(i, 1);
+        this.waiting--;
+        p.removeListener();
+        p.reject(new DeadlineError());
+      }
+      if (!q.length) this.buckets.delete(key);
+    }
+    while (this.waiting && this.inFlight < this.opts().maxConcurrentBatches) {
+      let next = Infinity;
+      let selected:
+        { key: number; q: Pending<I, O>[]; count: number; tokens: number; padded: number } | undefined;
+      for (const [key, q] of this.buckets) {
+        const plan = this.plan(q);
+        if (plan.due > now) {
+          next = Math.min(next, plan.due);
+          continue;
+        }
+        if (!selected || q[0]!.at < selected.q[0]!.at) selected = { key, q, ...plan };
+      }
+      if (!selected) {
+        this.timer = setTimeout(() => this.reschedule(), Math.max(0, next - now));
+        return;
+      }
+      const { key, q, count, tokens, padded } = selected;
+      const batch = q.splice(0, count);
+      if (!q.length) this.buckets.delete(key);
+      this.waiting -= count;
       this.inFlight++;
-      void this.dispatch(batch).finally(() => {
+      void this.dispatch(batch, tokens, padded).finally(() => {
         this.inFlight--;
-        this.pump();
+        this.reschedule();
       });
     }
   }
 
-  private async dispatch(batch: Array<Pending<TIn, TOut>>): Promise<void> {
-    const batchId = `b${(++this.seq).toString(36)}-${Date.now().toString(36)}`;
-    const size = batch.length;
-    const dispatchedAt = Date.now();
-    this.hooks.onDispatch?.(batchId, size);
+  private async dispatch(batch: Pending<I, O>[], tokens: number, padded: number) {
+    const t = Date.now(),
+      batchId = 'b' + (++this.seq).toString(36) + '-' + t.toString(36);
+    const n = batch.length;
+    const controller = new AbortController();
+    let live = n;
+    for (const p of batch) {
+      p.removeListener();
+      const cancel = () => {
+        p.reject(p.signal?.reason);
+        if (--live === 0) controller.abort(p.signal?.reason);
+      };
+      p.signal?.addEventListener('abort', cancel, { once: true });
+      p.removeListener = () => p.signal?.removeEventListener('abort', cancel);
+    }
+    let ok = false;
     try {
+      this.hooks.onDispatch?.(batchId, n, tokens, padded);
       const outputs = await this.handler(
         batch.map((p) => p.input),
         batchId,
+        controller.signal,
       );
-      if (!Array.isArray(outputs) || outputs.length !== size) {
-        throw new Error(
-          `batch handler returned ${Array.isArray(outputs) ? outputs.length : typeof outputs} outputs for a batch of ${size}`,
-        );
-      }
-      for (let i = 0; i < size; i++) {
-        const p = batch[i] as Pending<TIn, TOut>;
-        p.resolve({
-          output: outputs[i] as TOut,
-          batchId,
-          batchSize: size,
-          queueWaitMs: dispatchedAt - p.enqueuedAt,
-        });
-      }
-      this.hooks.onSettle?.(batchId, size, true, Date.now() - dispatchedAt);
+      if (!Array.isArray(outputs) || outputs.length !== n) throw new Error('batch response size mismatch');
+      ok = true;
+      this.lastSize = n;
+      this.serviceMs = this.serviceMs * 0.75 + Math.max(1, Date.now() - t) * 0.25;
+      batch.forEach((p, i) =>
+        p.resolve({ output: outputs[i]!, batchId, batchSize: n, queueWaitMs: t - p.at }),
+      );
     } catch (err) {
-      for (const p of batch) {
-        p.reject(new BatchError(`batch ${batchId} (size ${size}) failed`, batchId, size, err));
-      }
-      this.hooks.onSettle?.(batchId, size, false, Date.now() - dispatchedAt);
+      for (const p of batch) p.reject(new BatchError('batch ' + batchId + ' failed', batchId, n, err));
+    } finally {
+      for (const p of batch) p.removeListener();
+      this.hooks.onSettle?.(batchId, n, ok, Date.now() - t);
     }
   }
 }
