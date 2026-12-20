@@ -15,6 +15,7 @@ export class ModelClient {
     try {
       res = await fetch(`${o.baseUrl}/infer`, {
         method: 'POST',
+        redirect: 'error',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ batch_id: batchId, inputs }),
         signal: signal
@@ -26,8 +27,8 @@ export class ModelClient {
       throw new BackendHttpError(0, `model backend unreachable: ${msg}`);
     }
     if (!res.ok) {
-      const text = await res.text().catch(() => '');
-      throw new BackendHttpError(res.status, `model backend returned ${res.status}: ${text.slice(0, 300)}`);
+      await res.body?.cancel().catch(() => {});
+      throw new BackendHttpError(res.status, 'model backend returned ' + res.status);
     }
     return (await res.json()) as BackendBatchResponse;
   }

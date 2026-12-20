@@ -13,7 +13,11 @@ import {
 import { createEmbeddingService, EmbeddingService } from './embedding/embeddingService.js';
 import { createLogger, type Logger } from './logger.js';
 import { GatewayMetrics } from './metrics/registry.js';
-import { ModelClient } from './modelClient.js';
+import { loadCluster } from './distributed/config.js';
+import { ReplicaPool } from './distributed/pool.js';
+import { Quotas } from './distributed/quotas.js';
+import { Router, chooseVersion } from './distributed/rollout.js';
+import { SharedStore } from './distributed/store.js';
 import { InferencePipeline } from './pipeline.js';
 
 export interface BuiltGateway {
@@ -33,35 +37,49 @@ function genRequestId(): string {
 
 export async function buildGateway(
   overrides: ConfigOverrides = {},
-  injected: { embeddings?: EmbeddingService } = {},
+  injected: { embeddings?: EmbeddingService; clusterEnv?: NodeJS.ProcessEnv } = {},
 ): Promise<BuiltGateway> {
   const cfg = mergeConfig(loadConfig(), overrides);
+  const cluster = loadCluster(cfg, injected.clusterEnv);
   const log = createLogger(cfg.logLevel, 'gateway');
   const metrics = new GatewayMetrics();
 
   const embeddings =
     injected.embeddings ?? (cfg.cache.mode === 'shadow' ? await createEmbeddingService(cfg, log) : undefined);
-  const countTokens = await createTokenCounter(cfg);
   const cache = new SemanticCache<ModelResult>(() => cfg.cache);
-  const breaker = new CircuitBreaker(() => cfg.breaker, {
-    onTransition: (t) => log.warn({ from: t.from, to: t.to, reason: t.reason }, 'breaker.transition'),
-  });
-  const modelClient = new ModelClient(() => ({
-    baseUrl: cfg.modelBackendUrl,
-    timeoutMs: cfg.modelTimeoutMs,
-  }));
-  const pipeline = new InferencePipeline({
-    cfg,
-    log,
-    embeddings,
-    cache,
-    breaker,
-    modelClient,
-    metrics,
-    countTokens,
-  });
-
+  const store = cluster.redisUrl ? new SharedStore(cluster) : undefined;
+  const quotas = new Quotas(cluster.clients, cfg.requestTimeoutMs + 2000, store);
+  const pools = new Map<string, ReplicaPool>();
+  const deployments = new Map<
+    string,
+    { pipeline: InferencePipeline; countTokens: (s: string) => number; pool: ReplicaPool; requests: number }
+  >();
+  const tokenizers = new Map<string, (s: string) => number>();
+  for (const version of cluster.models) {
+    const modelCfg = { ...cfg, modelId: version.modelId, modelRevision: version.revision };
+    const identity = JSON.stringify([version.modelId, version.revision]);
+    const countTokens = tokenizers.get(identity) ?? (await createTokenCounter(modelCfg));
+    tokenizers.set(identity, countTokens);
+    const pool = new ReplicaPool(version, modelCfg, metrics, log, cluster.attempts, () => cfg.modelTimeoutMs);
+    const pipeline = new InferencePipeline({
+      cfg: modelCfg,
+      log,
+      embeddings,
+      cache,
+      pool,
+      metrics,
+      countTokens,
+      store,
+    });
+    pools.set(version.name, pool);
+    deployments.set(version.name, { pipeline, countTokens, pool, requests: 0 });
+  }
+  const all = [...deployments.values()];
   const app = Fastify({ logger: false, bodyLimit: 1024 * 1024 });
+  await store?.start();
+  const router = new Router(cluster, pools, store);
+  await router.register(app);
+  const stable = () => deployments.get(router.current.stable)!;
 
   app.post(
     '/infer',
@@ -87,16 +105,47 @@ export async function buildGateway(
         return reply.code(400).send({ error: 'invalid_timeout' });
       const timeoutMs =
         budget === undefined ? cfg.requestTimeoutMs : Math.min(cfg.requestTimeoutMs, Number(budget));
+      const deadline = Date.now() + timeoutMs;
+      const tenant = quotas.enabled ? quotas.identify(req.headers.authorization) : undefined;
+      if (quotas.enabled && !tenant)
+        return reply.header('www-authenticate', 'Bearer').code(401).send({ error: 'unauthorized' });
+      const key = req.headers['x-routing-key'];
+      if (key !== undefined && (typeof key !== 'string' || !key.length || key.length > 256))
+        return reply.code(400).send({ error: 'invalid_routing_key' });
+      // Capture one version before any asynchronous work, including quota admission.
+      const version = chooseVersion(router.current, tenant?.id ?? '', key ?? text);
+      const deployment = deployments.get(version)!;
+      reply.header('x-model-version', version);
+      reply.header('x-request-id', requestId);
       const controller = new AbortController();
       const disconnect = () => {
         if (!reply.raw.writableEnded) controller.abort();
       };
       reply.raw.once('close', disconnect);
       metrics.inFlight++;
+      let release: (() => Promise<void>) | undefined;
       try {
-        const res = await pipeline.handle(text, requestId, controller.signal, timeoutMs);
+        let cost: number | undefined;
+        if (tenant) {
+          cost = deployment.countTokens(text);
+          const permit = await quotas.enter(tenant, cost);
+          if ('error' in permit) {
+            if (permit.retryMs)
+              reply.header('retry-after', String(Math.max(1, Math.ceil(permit.retryMs / 1000))));
+            return reply.code(permit.status).send({ error: permit.error, request_id: requestId });
+          }
+          release = permit.release;
+        }
+        deployment.requests++;
+        const res = await deployment.pipeline.handle(
+          text,
+          requestId,
+          controller.signal,
+          deadline - Date.now(),
+          tenant?.id ?? null,
+          cost,
+        );
         log.info(res.logFields, 'request.completed');
-        reply.header('x-request-id', requestId);
         if (res.headers) {
           for (const [k, v] of Object.entries(res.headers)) reply.header(k, v);
         }
@@ -108,6 +157,7 @@ export async function buildGateway(
         return res.body;
       } finally {
         reply.raw.off('close', disconnect);
+        await release?.();
         metrics.inFlight--;
       }
     },
@@ -115,6 +165,7 @@ export async function buildGateway(
 
   app.get('/metrics', async () => {
     const now = Date.now();
+    const { pipeline, pool } = stable();
     return {
       service: 'inference-gateway',
       now: new Date(now).toISOString(),
@@ -125,7 +176,7 @@ export async function buildGateway(
         rate_10s_per_s: metrics.rate.ratePerSec(10, now),
         rate_60s_per_s: metrics.rate.ratePerSec(60, now),
         coalesced: metrics.coalesced.value,
-        active_keys: pipeline.flights.size,
+        active_keys: all.reduce((n, d) => n + d.pipeline.flights.size, 0),
         served_by: {
           model: metrics.servedByModel.value,
           cache: metrics.servedByCache.value,
@@ -163,7 +214,20 @@ export async function buildGateway(
         },
       },
       semantic_cache: { mode: cfg.cache.mode, ...cache.snapshot() },
-      circuit_breaker: breaker.snapshot(),
+      circuit_breaker:
+        pool.members.length === 1 ? pool.members[0]!.breaker.snapshot() : { state: pool.currentState() },
+      rollout: router.current,
+      versions: all.map((d) => ({
+        name: d.pool.version.name,
+        model: d.pool.version.modelId,
+        revision: d.pool.version.revision,
+        requests: d.requests,
+        state: d.pool.currentState(),
+        replicas: d.pool.snapshot(),
+        batching: d.pipeline.batcher.stats(),
+      })),
+      shared_cache: store?.snapshot() ?? null,
+      quotas: quotas.snapshot(),
       model_backend: {
         items: metrics.backendItems.value,
         successes: metrics.backendSuccesses.value,
@@ -185,7 +249,8 @@ export async function buildGateway(
   app.get('/healthz', async () => ({
     status: 'ok',
     embedder_ready: embeddings?.ready ?? true,
-    breaker_state: breaker.currentState(),
+    breaker_state: stable().pool.currentState(),
+    version: router.current.stable,
   }));
 
   if (cfg.adminEnabled) {
@@ -197,7 +262,7 @@ export async function buildGateway(
       const { applied, rejected } = applyRuntimeConfig(cfg, patch);
       if (previousCache !== cfg.cache.enabled) cache.clear();
       if (Object.keys(applied).length > 0) {
-        pipeline.batcher.reschedule();
+        for (const d of all) d.pipeline.batcher.reschedule();
         log.warn({ applied }, 'admin.config_changed');
       }
       if (Object.keys(rejected).length > 0 && Object.keys(applied).length === 0) {
@@ -211,14 +276,19 @@ export async function buildGateway(
         metrics.inFlight ||
         metrics.backendCalls.value !==
           metrics.backendFailures.value + metrics.backendSuccesses.value + metrics.backendCancelled.value ||
-        pipeline.batcher.stats().inFlight ||
+        all.some((d) => d.pipeline.batcher.stats().inFlight) ||
         embeddings?.stats().inFlight
       )
         return reply.code(409).send({ error: 'busy' });
       embeddings?.latency.reset();
       metrics.resetAll();
       cache.resetStats();
-      breaker.resetCounters();
+      for (const d of all) {
+        d.pool.reset();
+        d.requests = 0;
+      }
+      quotas.reset();
+      store?.reset();
       log.warn('admin.metrics_reset');
       return { ok: true };
     });
@@ -237,8 +307,18 @@ export async function buildGateway(
   sweepTimer.unref();
   app.addHook('onClose', async () => {
     clearInterval(sweepTimer);
+    store?.close();
     await embeddings?.close();
   });
 
-  return { app, cfg, log, metrics, cache, breaker, pipeline, embeddings };
+  return {
+    app,
+    cfg,
+    log,
+    metrics,
+    cache,
+    breaker: stable().pool.members[0]!.breaker,
+    pipeline: stable().pipeline,
+    embeddings,
+  };
 }

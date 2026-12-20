@@ -1,4 +1,4 @@
-.PHONY: up down install build test loadtest clean test-real bench-real demo
+.PHONY: up down install build test loadtest clean test-real test-distributed bench-failover bench-real demo
 
 ## Start the full system (gateway + model backend) in one command
 up:
@@ -8,6 +8,7 @@ down:
 	docker compose down -v
 
 ## Local development without Docker
+export ONNXRUNTIME_NODE_INSTALL_CUDA ?= skip
 install:
 	cd services/model-backend && npm ci
 	cd services/gateway && npm ci
@@ -23,6 +24,12 @@ test:
 ## Run real models on temporary loopback ports
 test-real: build
 	node --test loadtest/real.test.mjs
+
+test-distributed: build
+	node --test loadtest/distributed.test.mjs
+
+bench-failover: build
+	SAVE_FAILOVER_REPORT=1 node --test loadtest/distributed.test.mjs
 
 bench-real: build
 	MODEL_MODE=real node loadtest/local.mjs --phase matrix --rounds 3

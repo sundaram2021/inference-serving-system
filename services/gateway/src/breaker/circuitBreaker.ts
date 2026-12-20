@@ -112,7 +112,7 @@ export class CircuitBreaker {
    * Ask permission to make a backend call. Returns an Acquisition that MUST
    * be passed back to record() exactly once if allowed=true.
    */
-  tryAcquire(allowProbe = true): Acquisition {
+  tryAcquire(allowProbe: boolean | 'warm' = true): Acquisition {
     const o = this.opts();
     this.maybeEnterHalfOpen();
 
@@ -132,7 +132,12 @@ export class CircuitBreaker {
     }
 
     // half_open: admit a bounded percentage of traffic as probes.
-    if (allowProbe && this.probesInFlight < o.halfOpenMaxProbes && this.rng() < o.halfOpenRatio) {
+    // An explicit preflight is already a single-item probe. It still consumes a probe slot.
+    if (
+      allowProbe &&
+      this.probesInFlight < o.halfOpenMaxProbes &&
+      (allowProbe === 'warm' || this.rng() < o.halfOpenRatio)
+    ) {
       this.probesInFlight++;
       this.counters.probesAdmitted++;
       return { allowed: true, probe: true, generation: this.generation, state: 'half_open' };

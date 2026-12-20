@@ -1,0 +1,63 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 470" width="960" height="470" role="img" aria-labelledby="title desc">
+  <title id="title">Correct predictions delivered within 250 ms</title>
+  <desc id="desc">187 on time, 192 correct, 192 requests. One of two CPU replicas was delayed by 1.5 seconds.</desc>
+  <rect width="960" height="470" rx="18" fill="#101d2b"/>
+  <g font-family="DejaVu Sans, sans-serif" fill="#ebf3fa">
+  <text x="34" y="45" fill="#7fe3c8" font-size="13" font-weight="bold" letter-spacing="2">DISTILBERT  /  TWO CPU REPLICAS</text>
+  <text x="34" y="86" font-size="27" font-weight="bold">Correct predictions within 250 ms</text>
+  <text x="34" y="117" fill="#b4c6d8" font-size="16">187 on time   ·   192 correct   ·   192 requests   ·   Cache disabled</text>
+  <g fill="#b4c6d8" font-size="13" font-weight="bold">
+  <text x="34" y="165">TEST STAGE</text><text x="257" y="165">ON TIME</text>
+  <text x="630" y="165">RETRIED</text><text x="733" y="165">P95</text><text x="824" y="165">EAST</text>
+  </g>
+  <g transform="translate(0,200)" font-size="15">
+    <text x="34">Both healthy</text>
+    <rect x="257" y="-14" width="265" height="16" rx="4" fill="#34485b"/>
+    <rect x="257" y="-14" width="265" height="16" rx="4" fill="#5dd7b6"/>
+    <text x="535" font-weight="bold">32/32</text>
+    <text x="644">0</text><text x="733">189 ms</text>
+    <text x="824" fill="#7fe3c8">closed</text>
+  </g>
+<g transform="translate(0,240)" font-size="15">
+    <text x="34">Delay begins</text>
+    <rect x="257" y="-14" width="265" height="16" rx="4" fill="#34485b"/>
+    <rect x="257" y="-14" width="231.875" height="16" rx="4" fill="#5dd7b6"/>
+    <text x="535" font-weight="bold">28/32</text>
+    <text x="644">4</text><text x="733">431 ms</text>
+    <text x="824" fill="#ffc076">open</text>
+  </g>
+<g transform="translate(0,280)" font-size="15">
+    <text x="34">East isolated</text>
+    <rect x="257" y="-14" width="265" height="16" rx="4" fill="#34485b"/>
+    <rect x="257" y="-14" width="265" height="16" rx="4" fill="#5dd7b6"/>
+    <text x="535" font-weight="bold">32/32</text>
+    <text x="644">0</text><text x="733">57 ms</text>
+    <text x="824" fill="#ffc076">open</text>
+  </g>
+<g transform="translate(0,320)" font-size="15">
+    <text x="34">Failed probe</text>
+    <rect x="257" y="-14" width="265" height="16" rx="4" fill="#34485b"/>
+    <rect x="257" y="-14" width="256.71875" height="16" rx="4" fill="#5dd7b6"/>
+    <text x="535" font-weight="bold">31/32</text>
+    <text x="644">1</text><text x="733">78 ms</text>
+    <text x="824" fill="#ffc076">open</text>
+  </g>
+<g transform="translate(0,360)" font-size="15">
+    <text x="34">Recovery probes</text>
+    <rect x="257" y="-14" width="265" height="16" rx="4" fill="#34485b"/>
+    <rect x="257" y="-14" width="265" height="16" rx="4" fill="#5dd7b6"/>
+    <text x="535" font-weight="bold">32/32</text>
+    <text x="644">0</text><text x="733">47 ms</text>
+    <text x="824" fill="#7fe3c8">closed</text>
+  </g>
+<g transform="translate(0,400)" font-size="15">
+    <text x="34">Restored</text>
+    <rect x="257" y="-14" width="265" height="16" rx="4" fill="#34485b"/>
+    <rect x="257" y="-14" width="265" height="16" rx="4" fill="#5dd7b6"/>
+    <text x="535" font-weight="bold">32/32</text>
+    <text x="644">0</text><text x="733">123 ms</text>
+    <text x="824" fill="#7fe3c8">closed</text>
+  </g>
+  <text x="34" y="446" font-size="14" fill="#b4c6d8">East had a 1,500 ms delay. Each attempt had a 350 ms timeout. State is sampled after each stage.</text>
+  </g>
+</svg>

@@ -32,7 +32,7 @@ export async function buildBackend(overrides: Partial<BackendConfig> = {}): Prom
 
   let model: StubModel | RealModel;
   if (cfg.mode === 'real') {
-    const real = new RealModel(cfg.real.modelId, faults, cfg.revision, cfg.maxQueue);
+    const real = new RealModel(cfg.real.modelId, faults, cfg.revision, cfg.maxQueue, cfg.real.threads);
     log.info({ model: cfg.real.modelId }, 'model.loading');
     await real.init();
     log.info({ model: cfg.real.modelId }, 'model.ready');
@@ -48,7 +48,7 @@ export async function buildBackend(overrides: Partial<BackendConfig> = {}): Prom
     const real = model;
     app.addHook('onClose', async () => real.close());
   }
-  const stats = { batches: 0, items: 0, failures: 0, cancelled: 0, rejected: 0 };
+  const stats = { active: 0, batches: 0, items: 0, failures: 0, cancelled: 0, rejected: 0 };
 
   app.post(
     '/infer',
@@ -86,6 +86,7 @@ export async function buildBackend(overrides: Partial<BackendConfig> = {}): Prom
       };
       reply.raw.once('close', disconnect);
       const t0 = performance.now();
+      stats.active++;
       try {
         const out = await model.inferBatch(body.inputs, controller.signal);
         stats.batches++;
@@ -126,6 +127,7 @@ export async function buildBackend(overrides: Partial<BackendConfig> = {}): Prom
         );
         return reply.code(500).send({ error: 'inference_failed' });
       } finally {
+        stats.active--;
         reply.raw.off('close', disconnect);
       }
     },
@@ -135,6 +137,7 @@ export async function buildBackend(overrides: Partial<BackendConfig> = {}): Prom
     status: 'ok',
     model: model.name,
     mode: cfg.mode,
+    revision: cfg.mode === 'real' ? cfg.revision : undefined,
     queue_depth: model.queueDepth,
     fault: cfg.faultEnabled ? faults.current() : undefined,
     stats,

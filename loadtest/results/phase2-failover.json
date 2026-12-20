@@ -1,0 +1,1226 @@
+{
+  "node": "v24.24.0",
+  "cpu": "AMD EPYC 9V74 80-Core Processor",
+  "at": "2026-12-20T09:45:33.311Z",
+  "targetMs": 250,
+  "rows": [
+    {
+      "name": "Both healthy",
+      "state": "closed",
+      "total": 32,
+      "onTime": 32,
+      "correct": 32,
+      "retries": 0,
+      "p95": 189,
+      "observations": [
+        {
+          "ms": 188.32,
+          "replica": "east",
+          "attempts": 1,
+          "correct": true
+        },
+        {
+          "ms": 188.39,
+          "replica": "east",
+          "attempts": 1,
+          "correct": true
+        },
+        {
+          "ms": 188.68,
+          "replica": "east",
+          "attempts": 1,
+          "correct": true
+        },
+        {
+          "ms": 188.77,
+          "replica": "east",
+          "attempts": 1,
+          "correct": true
+        },
+        {
+          "ms": 113.33,
+          "replica": "west",
+          "attempts": 1,
+          "correct": true
+        },
+        {
+          "ms": 185.69,
+          "replica": "west",
+          "attempts": 1,
+          "correct": true
+        },
+        {
+          "ms": 186.29,
+          "replica": "west",
+          "attempts": 1,
+          "correct": true
+        },
+        {
+          "ms": 186.37,
+          "replica": "west",
+          "attempts": 1,
+          "correct": true
+        },
+        {
+          "ms": 66.19,
+          "replica": "west",
+          "attempts": 1,
+          "correct": true
+        },
+        {
+          "ms": 65.93,
+          "replica": "west",
+          "attempts": 1,
+          "correct": true
+        },
+        {
+          "ms": 65.99,
+          "replica": "west",
+          "attempts": 1,
+          "correct": true
+        },
+        {
+          "ms": 66.05,
+          "replica": "west",
+          "attempts": 1,
+          "correct": true
+        },
+        {
+          "ms": 65.93,
+          "replica": "east",
+          "attempts": 1,
+          "correct": true
+        },
+        {
+          "ms": 66.03,
+          "replica": "east",
+          "attempts": 1,
+          "correct": true
+        },
+        {
+          "ms": 93.06,
+          "replica": "west",
+          "attempts": 1,
+          "correct": true
+        },
+        {
+          "ms": 93.05,
+          "replica": "west",
+          "attempts": 1,
+          "correct": true
+        },
+        {
+          "ms": 49.16,
+          "replica": "west",
+          "attempts": 1,
+          "correct": true
+        },
+        {
+          "ms": 49.17,
+          "replica": "west",
+          "attempts": 1,
+          "correct": true
+        },
+        {
+          "ms": 49.25,
+          "replica": "west",
+          "attempts": 1,
+          "correct": true
+        },
+        {
+          "ms": 49.33,
+          "replica": "west",
+          "attempts": 1,
+          "correct": true
+        },
+        {
+          "ms": 53.03,
+          "replica": "east",
+          "attempts": 1,
+          "correct": true
+        },
+        {
+          "ms": 54.08,
+          "replica": "east",
+          "attempts": 1,
+          "correct": true
+        },
+        {
+          "ms": 54.14,
+          "replica": "east",
+          "attempts": 1,
+          "correct": true
+        },
+        {
+          "ms": 54.2,
+          "replica": "east",
+          "attempts": 1,
+          "correct": true
+        },
+        {
+          "ms": 35.85,
+          "replica": "west",
+          "attempts": 1,
+          "correct": true
+        },
+        {
+          "ms": 35.72,
+          "replica": "west",
+          "attempts": 1,
+          "correct": true
+        },
+        {
+          "ms": 35.8,
+          "replica": "west",
+          "attempts": 1,
+          "correct": true
+        },
+        {
+          "ms": 40.02,
+          "replica": "west",
+          "attempts": 1,
+          "correct": true
+        },
+        {
+          "ms": 33.72,
+          "replica": "east",
+          "attempts": 1,
+          "correct": true
+        },
+        {
+          "ms": 33.88,
+          "replica": "east",
+          "attempts": 1,
+          "correct": true
+        },
+        {
+          "ms": 33.85,
+          "replica": "east",
+          "attempts": 1,
+          "correct": true
+        },
+        {
+          "ms": 33.92,
+          "replica": "east",
+          "attempts": 1,
+          "correct": true
+        }
+      ]
+    },
+    {
+      "name": "Delay begins",
+      "state": "open",
+      "total": 32,
+      "onTime": 28,
+      "correct": 32,
+      "retries": 4,
+      "p95": 431,
+      "observations": [
+        {
+          "ms": 45.42,
+          "replica": "west",
+          "attempts": 1,
+          "correct": true
+        },
+        {
+          "ms": 45.68,
+          "replica": "west",
+          "attempts": 1,
+          "correct": true
+        },
+        {
+          "ms": 46.57,
+          "replica": "west",
+          "attempts": 1,
+          "correct": true
+        },
+        {
+          "ms": 46.99,
+          "replica": "west",
+          "attempts": 1,
+          "correct": true
+        },
+        {
+          "ms": 429.59,
+          "replica": "west",
+          "attempts": 2,
+          "correct": true
+        },
+        {
+          "ms": 429.89,
+          "replica": "west",
+          "attempts": 2,
+          "correct": true
+        },
+        {
+          "ms": 430.02,
+          "replica": "west",
+          "attempts": 2,
+          "correct": true
+        },
+        {
+          "ms": 430.13,
+          "replica": "west",
+          "attempts": 2,
+          "correct": true
+        },
+        {
+          "ms": 50.25,
+          "replica": "west",
+          "attempts": 1,
+          "correct": true
+        },
+        {
+          "ms": 50.23,
+          "replica": "west",
+          "attempts": 1,
+          "correct": true
+        },
+        {
+          "ms": 50.06,
+          "replica": "west",
+          "attempts": 1,
+          "correct": true
+        },
+        {
+          "ms": 50.02,
+          "replica": "west",
+          "attempts": 1,
+          "correct": true
+        },
+        {
+          "ms": 73.42,
+          "replica": "west",
+          "attempts": 1,
+          "correct": true
+        },
+        {
+          "ms": 73.67,
+          "replica": "west",
+          "attempts": 1,
+          "correct": true
+        },
+        {
+          "ms": 77.07,
+          "replica": "west",
+          "attempts": 1,
+          "correct": true
+        },
+        {
+          "ms": 77.11,
+          "replica": "west",
+          "attempts": 1,
+          "correct": true
+        },
+        {
+          "ms": 43.81,
+          "replica": "west",
+          "attempts": 1,
+          "correct": true
+        },
+        {
+          "ms": 43.79,
+          "replica": "west",
+          "attempts": 1,
+          "correct": true
+        },
+        {
+          "ms": 43.95,
+          "replica": "west",
+          "attempts": 1,
+          "correct": true
+        },
+        {
+          "ms": 44.71,
+          "replica": "west",
+          "attempts": 1,
+          "correct": true
+        },
+        {
+          "ms": 79.71,
+          "replica": "west",
+          "attempts": 1,
+          "correct": true
+        },
+        {
+          "ms": 79.55,
+          "replica": "west",
+          "attempts": 1,
+          "correct": true
+        },
+        {
+          "ms": 79.64,
+          "replica": "west",
+          "attempts": 1,
+          "correct": true
+        },
+        {
+          "ms": 79.72,
+          "replica": "west",
+          "attempts": 1,
+          "correct": true
+        },
+        {
+          "ms": 27.39,
+          "replica": "west",
+          "attempts": 1,
+          "correct": true
+        },
+        {
+          "ms": 27.39,
+          "replica": "west",
+          "attempts": 1,
+          "correct": true
+        },
+        {
+          "ms": 27.76,
+          "replica": "west",
+          "attempts": 1,
+          "correct": true
+        },
+        {
+          "ms": 27.85,
+          "replica": "west",
+          "attempts": 1,
+          "correct": true
+        },
+        {
+          "ms": 48.92,
+          "replica": "west",
+          "attempts": 1,
+          "correct": true
+        },
+        {
+          "ms": 49.11,
+          "replica": "west",
+          "attempts": 1,
+          "correct": true
+        },
+        {
+          "ms": 49.44,
+          "replica": "west",
+          "attempts": 1,
+          "correct": true
+        },
+        {
+          "ms": 49.61,
+          "replica": "west",
+          "attempts": 1,
+          "correct": true
+        }
+      ]
+    },
+    {
+      "name": "East isolated",
+      "state": "open",
+      "total": 32,
+      "onTime": 32,
+      "correct": 32,
+      "retries": 0,
+      "p95": 57,
+      "observations": [
+        {
+          "ms": 35.48,
+          "replica": "west",
+          "attempts": 1,
+          "correct": true
+        },
+        {
+          "ms": 42.53,
+          "replica": "west",
+          "attempts": 1,
+          "correct": true
+        },
+        {
+          "ms": 42.64,
+          "replica": "west",
+          "attempts": 1,
+          "correct": true
+        },
+        {
+          "ms": 42.69,
+          "replica": "west",
+          "attempts": 1,
+          "correct": true
+        },
+        {
+          "ms": 55.89,
+          "replica": "west",
+          "attempts": 1,
+          "correct": true
+        },
+        {
+          "ms": 56.11,
+          "replica": "west",
+          "attempts": 1,
+          "correct": true
+        },
+        {
+          "ms": 56.33,
+          "replica": "west",
+          "attempts": 1,
+          "correct": true
+        },
+        {
+          "ms": 56.07,
+          "replica": "west",
+          "attempts": 1,
+          "correct": true
+        },
+        {
+          "ms": 31.5,
+          "replica": "west",
+          "attempts": 1,
+          "correct": true
+        },
+        {
+          "ms": 31.18,
+          "replica": "west",
+          "attempts": 1,
+          "correct": true
+        },
+        {
+          "ms": 31.25,
+          "replica": "west",
+          "attempts": 1,
+          "correct": true
+        },
+        {
+          "ms": 30.87,
+          "replica": "west",
+          "attempts": 1,
+          "correct": true
+        },
+        {
+          "ms": 37.23,
+          "replica": "west",
+          "attempts": 1,
+          "correct": true
+        },
+        {
+          "ms": 37.39,
+          "replica": "west",
+          "attempts": 1,
+          "correct": true
+        },
+        {
+          "ms": 37.66,
+          "replica": "west",
+          "attempts": 1,
+          "correct": true
+        },
+        {
+          "ms": 37.75,
+          "replica": "west",
+          "attempts": 1,
+          "correct": true
+        },
+        {
+          "ms": 21.54,
+          "replica": "west",
+          "attempts": 1,
+          "correct": true
+        },
+        {
+          "ms": 21.62,
+          "replica": "west",
+          "attempts": 1,
+          "correct": true
+        },
+        {
+          "ms": 21.58,
+          "replica": "west",
+          "attempts": 1,
+          "correct": true
+        },
+        {
+          "ms": 21.67,
+          "replica": "west",
+          "attempts": 1,
+          "correct": true
+        },
+        {
+          "ms": 24.32,
+          "replica": "west",
+          "attempts": 1,
+          "correct": true
+        },
+        {
+          "ms": 24.52,
+          "replica": "west",
+          "attempts": 1,
+          "correct": true
+        },
+        {
+          "ms": 24.67,
+          "replica": "west",
+          "attempts": 1,
+          "correct": true
+        },
+        {
+          "ms": 24.78,
+          "replica": "west",
+          "attempts": 1,
+          "correct": true
+        },
+        {
+          "ms": 34.2,
+          "replica": "west",
+          "attempts": 1,
+          "correct": true
+        },
+        {
+          "ms": 34.58,
+          "replica": "west",
+          "attempts": 1,
+          "correct": true
+        },
+        {
+          "ms": 34.73,
+          "replica": "west",
+          "attempts": 1,
+          "correct": true
+        },
+        {
+          "ms": 34.83,
+          "replica": "west",
+          "attempts": 1,
+          "correct": true
+        },
+        {
+          "ms": 47.48,
+          "replica": "west",
+          "attempts": 1,
+          "correct": true
+        },
+        {
+          "ms": 48.19,
+          "replica": "west",
+          "attempts": 1,
+          "correct": true
+        },
+        {
+          "ms": 48.32,
+          "replica": "west",
+          "attempts": 1,
+          "correct": true
+        },
+        {
+          "ms": 48.5,
+          "replica": "west",
+          "attempts": 1,
+          "correct": true
+        }
+      ]
+    },
+    {
+      "name": "Failed probe",
+      "state": "open",
+      "total": 32,
+      "onTime": 31,
+      "correct": 32,
+      "retries": 1,
+      "p95": 78,
+      "observations": [
+        {
+          "ms": 412.01,
+          "replica": "west",
+          "attempts": 2,
+          "correct": true
+        },
+        {
+          "ms": 77.73,
+          "replica": "west",
+          "attempts": 1,
+          "correct": true
+        },
+        {
+          "ms": 77.63,
+          "replica": "west",
+          "attempts": 1,
+          "correct": true
+        },
+        {
+          "ms": 77.66,
+          "replica": "west",
+          "attempts": 1,
+          "correct": true
+        },
+        {
+          "ms": 77.66,
+          "replica": "west",
+          "attempts": 1,
+          "correct": true
+        },
+        {
+          "ms": 77.71,
+          "replica": "west",
+          "attempts": 1,
+          "correct": true
+        },
+        {
+          "ms": 77.64,
+          "replica": "west",
+          "attempts": 1,
+          "correct": true
+        },
+        {
+          "ms": 77.36,
+          "replica": "west",
+          "attempts": 1,
+          "correct": true
+        },
+        {
+          "ms": 19.77,
+          "replica": "west",
+          "attempts": 1,
+          "correct": true
+        },
+        {
+          "ms": 19.89,
+          "replica": "west",
+          "attempts": 1,
+          "correct": true
+        },
+        {
+          "ms": 20,
+          "replica": "west",
+          "attempts": 1,
+          "correct": true
+        },
+        {
+          "ms": 20.08,
+          "replica": "west",
+          "attempts": 1,
+          "correct": true
+        },
+        {
+          "ms": 24.35,
+          "replica": "west",
+          "attempts": 1,
+          "correct": true
+        },
+        {
+          "ms": 24.45,
+          "replica": "west",
+          "attempts": 1,
+          "correct": true
+        },
+        {
+          "ms": 24.54,
+          "replica": "west",
+          "attempts": 1,
+          "correct": true
+        },
+        {
+          "ms": 24.63,
+          "replica": "west",
+          "attempts": 1,
+          "correct": true
+        },
+        {
+          "ms": 29.9,
+          "replica": "west",
+          "attempts": 1,
+          "correct": true
+        },
+        {
+          "ms": 30.7,
+          "replica": "west",
+          "attempts": 1,
+          "correct": true
+        },
+        {
+          "ms": 30.79,
+          "replica": "west",
+          "attempts": 1,
+          "correct": true
+        },
+        {
+          "ms": 30.98,
+          "replica": "west",
+          "attempts": 1,
+          "correct": true
+        },
+        {
+          "ms": 52.1,
+          "replica": "west",
+          "attempts": 1,
+          "correct": true
+        },
+        {
+          "ms": 52.3,
+          "replica": "west",
+          "attempts": 1,
+          "correct": true
+        },
+        {
+          "ms": 52.41,
+          "replica": "west",
+          "attempts": 1,
+          "correct": true
+        },
+        {
+          "ms": 52.65,
+          "replica": "west",
+          "attempts": 1,
+          "correct": true
+        },
+        {
+          "ms": 25.65,
+          "replica": "west",
+          "attempts": 1,
+          "correct": true
+        },
+        {
+          "ms": 25.82,
+          "replica": "west",
+          "attempts": 1,
+          "correct": true
+        },
+        {
+          "ms": 23.3,
+          "replica": "west",
+          "attempts": 1,
+          "correct": true
+        },
+        {
+          "ms": 23.37,
+          "replica": "west",
+          "attempts": 1,
+          "correct": true
+        },
+        {
+          "ms": 38.98,
+          "replica": "west",
+          "attempts": 1,
+          "correct": true
+        },
+        {
+          "ms": 39.2,
+          "replica": "west",
+          "attempts": 1,
+          "correct": true
+        },
+        {
+          "ms": 39.32,
+          "replica": "west",
+          "attempts": 1,
+          "correct": true
+        },
+        {
+          "ms": 39.51,
+          "replica": "west",
+          "attempts": 1,
+          "correct": true
+        }
+      ]
+    },
+    {
+      "name": "Recovery probes",
+      "state": "closed",
+      "total": 32,
+      "onTime": 32,
+      "correct": 32,
+      "retries": 0,
+      "p95": 47,
+      "observations": [
+        {
+          "ms": 35.45,
+          "replica": "east",
+          "attempts": 1,
+          "correct": true
+        },
+        {
+          "ms": 39.73,
+          "replica": "west",
+          "attempts": 1,
+          "correct": true
+        },
+        {
+          "ms": 39.97,
+          "replica": "west",
+          "attempts": 1,
+          "correct": true
+        },
+        {
+          "ms": 40.01,
+          "replica": "west",
+          "attempts": 1,
+          "correct": true
+        },
+        {
+          "ms": 39.99,
+          "replica": "west",
+          "attempts": 1,
+          "correct": true
+        },
+        {
+          "ms": 46.23,
+          "replica": "west",
+          "attempts": 1,
+          "correct": true
+        },
+        {
+          "ms": 46.28,
+          "replica": "west",
+          "attempts": 1,
+          "correct": true
+        },
+        {
+          "ms": 46.32,
+          "replica": "west",
+          "attempts": 1,
+          "correct": true
+        },
+        {
+          "ms": 16.14,
+          "replica": "east",
+          "attempts": 1,
+          "correct": true
+        },
+        {
+          "ms": 16.13,
+          "replica": "west",
+          "attempts": 1,
+          "correct": true
+        },
+        {
+          "ms": 16.19,
+          "replica": "west",
+          "attempts": 1,
+          "correct": true
+        },
+        {
+          "ms": 16.21,
+          "replica": "west",
+          "attempts": 1,
+          "correct": true
+        },
+        {
+          "ms": 16.2,
+          "replica": "west",
+          "attempts": 1,
+          "correct": true
+        },
+        {
+          "ms": 23.39,
+          "replica": "west",
+          "attempts": 1,
+          "correct": true
+        },
+        {
+          "ms": 23.52,
+          "replica": "west",
+          "attempts": 1,
+          "correct": true
+        },
+        {
+          "ms": 23.57,
+          "replica": "west",
+          "attempts": 1,
+          "correct": true
+        },
+        {
+          "ms": 24.25,
+          "replica": "west",
+          "attempts": 1,
+          "correct": true
+        },
+        {
+          "ms": 24.16,
+          "replica": "west",
+          "attempts": 1,
+          "correct": true
+        },
+        {
+          "ms": 24.17,
+          "replica": "west",
+          "attempts": 1,
+          "correct": true
+        },
+        {
+          "ms": 24.21,
+          "replica": "west",
+          "attempts": 1,
+          "correct": true
+        },
+        {
+          "ms": 24.36,
+          "replica": "east",
+          "attempts": 1,
+          "correct": true
+        },
+        {
+          "ms": 24.42,
+          "replica": "east",
+          "attempts": 1,
+          "correct": true
+        },
+        {
+          "ms": 24.53,
+          "replica": "east",
+          "attempts": 1,
+          "correct": true
+        },
+        {
+          "ms": 24.67,
+          "replica": "east",
+          "attempts": 1,
+          "correct": true
+        },
+        {
+          "ms": 26.76,
+          "replica": "west",
+          "attempts": 1,
+          "correct": true
+        },
+        {
+          "ms": 26.71,
+          "replica": "west",
+          "attempts": 1,
+          "correct": true
+        },
+        {
+          "ms": 26.92,
+          "replica": "west",
+          "attempts": 1,
+          "correct": true
+        },
+        {
+          "ms": 27,
+          "replica": "west",
+          "attempts": 1,
+          "correct": true
+        },
+        {
+          "ms": 25.16,
+          "replica": "east",
+          "attempts": 1,
+          "correct": true
+        },
+        {
+          "ms": 25.35,
+          "replica": "east",
+          "attempts": 1,
+          "correct": true
+        },
+        {
+          "ms": 25.63,
+          "replica": "east",
+          "attempts": 1,
+          "correct": true
+        },
+        {
+          "ms": 25.76,
+          "replica": "east",
+          "attempts": 1,
+          "correct": true
+        }
+      ]
+    },
+    {
+      "name": "Restored",
+      "state": "closed",
+      "total": 32,
+      "onTime": 32,
+      "correct": 32,
+      "retries": 0,
+      "p95": 123,
+      "observations": [
+        {
+          "ms": 111.11,
+          "replica": "west",
+          "attempts": 1,
+          "correct": true
+        },
+        {
+          "ms": 111.6,
+          "replica": "west",
+          "attempts": 1,
+          "correct": true
+        },
+        {
+          "ms": 111.88,
+          "replica": "west",
+          "attempts": 1,
+          "correct": true
+        },
+        {
+          "ms": 111.81,
+          "replica": "west",
+          "attempts": 1,
+          "correct": true
+        },
+        {
+          "ms": 122.96,
+          "replica": "east",
+          "attempts": 1,
+          "correct": true
+        },
+        {
+          "ms": 122.99,
+          "replica": "east",
+          "attempts": 1,
+          "correct": true
+        },
+        {
+          "ms": 122.95,
+          "replica": "east",
+          "attempts": 1,
+          "correct": true
+        },
+        {
+          "ms": 122.95,
+          "replica": "east",
+          "attempts": 1,
+          "correct": true
+        },
+        {
+          "ms": 23.68,
+          "replica": "west",
+          "attempts": 1,
+          "correct": true
+        },
+        {
+          "ms": 22.75,
+          "replica": "west",
+          "attempts": 1,
+          "correct": true
+        },
+        {
+          "ms": 22.77,
+          "replica": "west",
+          "attempts": 1,
+          "correct": true
+        },
+        {
+          "ms": 22.78,
+          "replica": "west",
+          "attempts": 1,
+          "correct": true
+        },
+        {
+          "ms": 54.85,
+          "replica": "east",
+          "attempts": 1,
+          "correct": true
+        },
+        {
+          "ms": 55.15,
+          "replica": "east",
+          "attempts": 1,
+          "correct": true
+        },
+        {
+          "ms": 55.36,
+          "replica": "east",
+          "attempts": 1,
+          "correct": true
+        },
+        {
+          "ms": 55.47,
+          "replica": "east",
+          "attempts": 1,
+          "correct": true
+        },
+        {
+          "ms": 19.51,
+          "replica": "west",
+          "attempts": 1,
+          "correct": true
+        },
+        {
+          "ms": 19.32,
+          "replica": "west",
+          "attempts": 1,
+          "correct": true
+        },
+        {
+          "ms": 19.42,
+          "replica": "west",
+          "attempts": 1,
+          "correct": true
+        },
+        {
+          "ms": 19.48,
+          "replica": "west",
+          "attempts": 1,
+          "correct": true
+        },
+        {
+          "ms": 24.09,
+          "replica": "east",
+          "attempts": 1,
+          "correct": true
+        },
+        {
+          "ms": 24.4,
+          "replica": "east",
+          "attempts": 1,
+          "correct": true
+        },
+        {
+          "ms": 24.51,
+          "replica": "east",
+          "attempts": 1,
+          "correct": true
+        },
+        {
+          "ms": 24.54,
+          "replica": "east",
+          "attempts": 1,
+          "correct": true
+        },
+        {
+          "ms": 25.6,
+          "replica": "west",
+          "attempts": 1,
+          "correct": true
+        },
+        {
+          "ms": 25.52,
+          "replica": "west",
+          "attempts": 1,
+          "correct": true
+        },
+        {
+          "ms": 25.53,
+          "replica": "west",
+          "attempts": 1,
+          "correct": true
+        },
+        {
+          "ms": 25.53,
+          "replica": "west",
+          "attempts": 1,
+          "correct": true
+        },
+        {
+          "ms": 19.98,
+          "replica": "east",
+          "attempts": 1,
+          "correct": true
+        },
+        {
+          "ms": 20.21,
+          "replica": "east",
+          "attempts": 1,
+          "correct": true
+        },
+        {
+          "ms": 20.34,
+          "replica": "east",
+          "attempts": 1,
+          "correct": true
+        },
+        {
+          "ms": 20.41,
+          "replica": "east",
+          "attempts": 1,
+          "correct": true
+        }
+      ]
+    }
+  ]
+}

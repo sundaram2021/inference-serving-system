@@ -1,6 +1,6 @@
 # Inference Serving System
 
-A TypeScript and Fastify gateway for batched sentiment inference. Run quantized **DistilBERT on CPU** or use the built-in latency simulator. The gateway coalesces identical work, schedules batches by token length and deadline, and checks every model response before caching it.
+A TypeScript and Fastify gateway for batched sentiment inference. Run quantized **DistilBERT on CPU** or use the built-in latency simulator. Start with one backend or [run a cluster](#distributed-inference) with replica failover, versioned canaries, Redis caching and tenant quotas.
 
 In a local real-model test, **32 concurrent copies of one input needed one classifier item and one embedding**. The next 100 exact repeats skipped both models. The [HTTP regression suite](loadtest/real.test.mjs) checks those counts.
 
@@ -40,7 +40,7 @@ The default Compose stack publishes the gateway on loopback only. The model back
 
 ### Without Docker
 
-Use Node.js 24, npm and Make. Run these commands from the repository root in a POSIX shell or WSL.
+Use Node.js 24, npm and Make. The Make and Docker builds skip optional CUDA downloads for CPU inference by default. Run these commands from the repository root in a POSIX shell or WSL.
 
 ```sh
 make install
@@ -53,26 +53,125 @@ HOST=127.0.0.1 MODEL_BACKEND_URL=http://127.0.0.1:8081 node services/gateway/dis
 
 Use the same model settings for both services. Wait for both to finish loading. Check `GET /healthz` for process status and `GET /metrics` for JSON counters and latency percentiles.
 
+## Distributed inference
+
+The [distributed Compose stack](docker-compose.distributed.yml) runs **two gateways, three classifier processes and Redis**. The stable pool has two Xenova replicas. The canary is a separate ONNX Community export of the same SST-2 DistilBERT classifier. Both exports use quantized weights and immutable revisions. The demo binds gateway ports to loopback. Only the gateways can be reached from the host.
+
+### Run the cluster
+
+Generate two distinct temporary credentials in the same shell. Keep this shell open for the remaining commands.
+
+```sh
+export TENANT_KEY="$(openssl rand -hex 32)"
+export ROLLOUT_TOKEN="$(openssl rand -hex 32)"
+docker compose -f docker-compose.distributed.yml up -d --build --wait
+export URL=http://127.0.0.1:8080
+
+for port in 8080 8082; do
+  curl -si "http://127.0.0.1:$port/infer" \
+    -H "Authorization: Bearer $TENANT_KEY" \
+    -H 'Content-Type: application/json' \
+    -H 'X-Routing-Key: customer-42' \
+    -d '{"text":"A wonderful film."}'
+done
+curl -s http://127.0.0.1:8082/metrics | jq '{shared_cache,rollout,versions}'
+```
+
+On a fresh stack the second gateway should report a Redis hit. Check `X-Model-Version` on both responses. To test failover manually, stop `east` with `docker compose -f docker-compose.distributed.yml stop east`, send **new** reviews to one gateway and inspect its `versions[].replicas`. Start the worker again with `docker compose -f docker-compose.distributed.yml start east`. Recovery probes use new misses after the cooldown. Cached traffic alone cannot exercise a worker.
+
+### Canary, promote and roll back
+
+Each gateway selects a version before quota admission, cache lookup and batching. It hashes the tenant and `X-Routing-Key` (1–256 characters), falling back to the original text. Increasing the percentage retains the previous cohort. Percentages describe a fraction of keys. A frequently repeated key can skew the share of requests.
+
+The rollout endpoint is available only with `ROLLOUT_TOKEN`. Use the **current generation** from `GET` when publishing a policy. These examples use `jq`.
+
+```sh
+rollout() {
+  curl -fsS "$URL/admin/rollout" -H "Authorization: Bearer $ROLLOUT_TOKEN" "$@"
+}
+publish_rollout() {
+  local generation
+  generation=$(rollout | jq -er .generation) || return 1
+  rollout -X PUT -H 'Content-Type: application/json' \
+    -d "$(jq -cn --argjson version "$generation" --argjson route "$1" '$route + {generation:$version}')"
+}
+rollout
+publish_rollout '{"stable":"v1","canary":"v2","percent":10}'
+# Check per-version traffic and failures before promoting.
+curl -s "$URL/metrics" | jq '.versions[] | {name, requests, state, replicas}'
+publish_rollout '{"stable":"v2"}'
+# Roll back if needed.
+publish_rollout '{"stable":"v1"}'
+```
+
+A change must pass real inference and response validation on the selected pools. A rejected target returns 503 and leaves the previous policy active. Invalid names or percentages return 400. Concurrent updates use compare-and-set and return 409 on conflict. Read the latest generation before retrying. Each process switches its route atomically and lets old requests finish on their original version. Gateways with the same registry, prefix and Redis poll for updates every 250 ms, so they can briefly serve different generations. A restarted gateway reads the persisted policy when Redis is reachable.
+
+Use `docker compose -f docker-compose.distributed.yml down` to stop the stack. The named Redis volume retains rollout state and unexpired keys.
+
+### Operating rules
+
+- **Scheduling** — Each version has an independent token-aware batch queue. A sealed batch prefers idle replicas, then uses outstanding batches, outstanding items, smoothed call latency and backend queue time. Periodic sampling gives slower idle replicas another chance.
+- **Failover** — A connection error, timeout, 408, 429, 5xx or invalid model response can trigger a retry on a different healthy replica of the **same version**. IDs stay unchanged. The attempt cap includes the first call. With multiple attempts, the fetch timeout is bounded by the configured request budget divided by that cap. Shorter client deadlines still cancel abandoned work. An interrupted worker may have computed the result, so this policy assumes idempotent inference.
+- **Recovery** — Each gateway observes its own per-replica circuit breakers. Healthy peers continue serving. Half-open replicas receive bounded single-item probes, including while other replicas are healthy. Exhausted pools fail fast on subsequent misses. The example canary has one replica, so add a second before relying on failover for that version.
+- **Shared cache** — Exact Redis keys are digests of the tenant, version, model identity, preprocessing and original input. Values contain the prediction and creation time. Each gateway keeps its own bounded LRU and preserves the age of imported entries. Shadow vectors, stale fallback, in-flight deduplication and the demo cache-clear operation are process-local. To invalidate shared entries, change the model version or deploy a fresh namespace. Keep gateway clocks synchronized.
+- **Tenant limits** — `TENANTS_JSON` enables bearer authentication on `/infer`. Each entry requires `id`, `apiKey`, `rps`, `burst`, `maxInFlight`, `maxTokens` and `tokensPerMinute`. Request and token buckets refill continuously. Each admitted request, including a hit or coalesced caller, spends its own budget using the selected tokenizer's truncated length. Redis atomically checks both buckets and grants an expiring concurrency lease. Leases are released when requests finish. A crashed gateway's leases expire after the configured request timeout plus two seconds.
+- **Redis outage** — Cache-only deployments bypass Redis. Shared quotas reject requests with 503 until the store recovers. Rollout writes fail while Redis is unreachable. Running gateways retain their last policy. With no `REDIS_URL`, quotas, cache and rollout changes are local to one process. Use persistent Redis with a no-eviction policy, enough capacity and a unique prefix for each environment. The demo Redis instance is a single point of failure.
+
+### Configure your own replicas
+
+Set `MODEL_REGISTRY` on each gateway to a JSON object like the following. Each real version must resolve to a full 40-character revision. Omitting `modelId` and `revision` inherits the gateway defaults. Configure matching `REAL_MODEL_ID` and `REAL_MODEL_REVISION` on each backend. Adding a model or changing addresses requires updating the registry and restarting the gateways. Promotion and rollback among registered versions need no restart.
+
+```json
+{
+  "stable": "v1",
+  "versions": [
+    {
+      "name": "v1",
+      "replicas": [
+        {"id": "east", "url": "http://east:8081"},
+        {"id": "west", "url": "http://west:8081"}
+      ]
+    }
+  ]
+}
+```
+
+| Setting | Default | Scope |
+|---|---|---|
+| `MODEL_REGISTRY` | One `default` version at `MODEL_BACKEND_URL` | Version names, backend addresses and optional initial `canary` and `percent` |
+| `MAX_REPLICA_ATTEMPTS` | 2 | At most 1–8 unique replicas per batch, limited by pool size |
+| `REDIS_URL` / `REDIS_PREFIX` | Disabled / `inference` | `redis://` or `rediss://` for shared predictions, quotas and rollouts |
+| `REDIS_TIMEOUT_MS` | 150 | Command timeout, 10–5,000 ms |
+| `ROLLOUT_TOKEN` / `TENANTS_JSON` | Both unset | Distinct bearer credentials of 16–512 printable non-space ASCII characters |
+| `ONNX_THREADS` | 0 | Backend thread count per operator. Zero uses the runtime default. The distributed example uses two per process |
+
+Use the same tenant configuration and registry on every gateway. Keep `/metrics`, `/healthz`, Redis and the backends private. Terminate TLS at a trusted ingress. The separate `ADMIN_ENABLED` demo controls are unauthenticated and remain disabled in the distributed stack.
+
 ## Request lifecycle
 
 ```mermaid
 flowchart TD
-  A[Validate input and set deadline] --> B{Fresh exact hit?}
-  B -->|Yes| C[Return prediction]
-  B -->|No| D[Join or start shared work]
-  D --> E{Circuit state}
-  E -->|Open| F[Opt-in stale exact answer or 503]
-  E -->|Half open| G[Bounded single-item probe]
-  E -->|Closed| H[Group by length and deadline]
-  H --> I[Classifier]
-  G --> I
-  I --> J[Validate output identities and schema]
-  J -->|Valid| K[Evaluate shadow match and update cache]
-  K --> C
-  J -->|Invalid| L[Record one failure and reject batch]
+  A[Validate and pin tenant and version] --> B{Within quota?}
+  B -->|No| C[Reject request]
+  B -->|Yes| D{Local exact hit?}
+  D -->|Yes| E[Return prediction]
+  D -->|No| F[Join shared work and check Redis]
+  F -->|Hit| E
+  F -->|Miss| G{Replica availability}
+  G -->|Open| H[Bounded stale fallback or 503]
+  G -->|Probe| I[Send one item]
+  G -->|Healthy| J[Batch by length and deadline]
+  I --> K[Validate model and outputs]
+  J --> K
+  K -->|Valid| L[Update caches]
+  L --> E
+  K -->|Failed| M{Retry allowed?}
+  M -->|Yes| N[Send the batch to a different peer]
+  N --> K
+  M -->|No| O[Return failure or allowed fallback]
 ```
 
-- **Request isolation.** `X-Request-Id` is a correlation label. Each item gets its own internal ID. Reordered outputs are matched by that ID. Missing, repeated, unknown or malformed outputs fail the whole batch before any result is cached. Normal calls and probes share one validator.
+- **Request isolation.** `X-Request-Id` is a correlation label. Each item gets its own internal ID. Reordered outputs are matched by that ID. Missing, repeated, unknown or malformed outputs invalidate the entire attempt before any result is cached. Normal calls and probes share one validator.
 - **Singleflight.** Concurrent identical misses share one prediction. Each caller retains its own deadline and response ID. When the final subscriber leaves, pending work is removed. A backend fetch is cancelled only if every item in its batch has been abandoned. An ONNX operation already executing may finish.
 - **Adaptive scheduling.** Sparse traffic usually waits one millisecond. Small groups get a short window of up to 5 ms. Fast bursts can use up to 20 ms by default. The scheduler uses interarrival gaps, queue occupancy and a rolling estimate of backend service time. Full batches dispatch as soon as a slot is free. An approaching deadline can shorten the wait. The window only bounds batch formation.
 - **Token budget.** The gateway uses the classifier tokenizer, including special tokens and truncation. The default model truncates at 512 tokens. Length buckets end at 32, 64, 128, 256 and 512 tokens. A classifier batch must satisfy both the item cap and `longest sequence × items ≤ BATCH_MAX_PADDED_TOKENS`. The backend reports each real input's attention-mask count. The stub uses lexical counts.
@@ -80,7 +179,7 @@ flowchart TD
 
 ### Why semantic matches run in shadow mode
 
-The exact cache uses the original text, deployment mode, model ID, revision and preprocessing version. It checks the key before tokenization or embedding. A local LRU bounds storage. The cache and in-flight work are scoped to one gateway process and one model deployment.
+Exact lookups run before embedding. With tenant quotas enabled the gateway first counts input tokens for admission. Both exact and shadow comparisons are scoped to the tenant and model deployment.
 
 `CACHE_MODE=shadow` also embeds misses with MiniLM. It finds the nearest fresh cached candidate, obtains a fresh classifier prediction and records label agreement and the absolute score difference. Only exact hits can bypass inference. The response never includes a previous caller's text.
 
@@ -97,8 +196,10 @@ The real-model commands run their own services on ephemeral loopback ports. They
 
 | Command | Coverage |
 |---|---|
-| `make test` | 81 unit and integration tests with deterministic doubles and the stub |
+| `make test` | 99 unit and integration tests with deterministic doubles and the stub |
 | `make test-real` | Eight HTTP tests using pinned DistilBERT and MiniLM, including cancellations, overload, stale fallback and recovery |
+| `make test-distributed` | Ten real-model scenarios using Redis 7 and independent processes, including hard process termination, timeout, recovery, canary, rollback and quota enforcement |
+| `make bench-failover` | Run the distributed suite and regenerate the incident chart and per-request data |
 | `make bench-real` | Three rounds of four scheduling policies at 1, 8 and 32 concurrent clients |
 | `make loadtest` | Batching, exact and shadow cache checks, forced failure and recovery, mixed-length bursts |
 | `MODEL_MODE=real make demo` | Isolated Compose demo with local admin controls and fault injection enabled |
@@ -110,7 +211,15 @@ node loadtest/local.mjs --phase batching --requests 320 --concurrency 32 --round
 
 The runner writes JSON under `loadtest/results/`. It reports attempted, successful and on-time requests per second separately. Each phase restores its runtime settings. Run the underlying `loadtest/run.mjs` only against a dedicated demo stack. It clears caches, resets counters and can inject backend failures.
 
-### Real CPU results
+### Replica failure and recovery
+
+Install `redis-server` on your PATH and run `make test-distributed` from Linux or WSL. The [suite](loadtest/distributed.test.mjs) launches a private temporary Redis instance. It starts the three model processes sequentially to avoid simultaneous weight downloads. It checks both CPU exports, kills a worker during an eight-item burst, brings it back on the same port, and waits for two successful single-item probes. It also exercises a full stable-pool outage, a Redis restart, cross-gateway admission and a version switch with an outstanding request.
+
+![Measured latency and successful predictions across a slow replica incident](loadtest/results/phase2-failover.svg)
+
+The [recorded incident](loadtest/results/phase2-failover.json) uses repeated positive and negative movie reviews with distinct suffixes. Each stage has 32 requests. Both replicas run on the same host. The test uses a 350 ms backend timeout and a 250 ms **measurement target**. A retried prediction can be correct and still miss that target. The test trips on one failure, admits one probe at a time after 1.5 seconds and needs two successes to close. These settings make the failure sequence reproducible. The labels check this workload only.
+
+### Single-backend CPU results
 
 The [full matrix](loadtest/results/phase1-cpu.json) contains 5,352 successful requests and zero failures. Values are medians of three warmed runs with rotating policy order. Each throughput column is in successful requests per second. The last column gives the adaptive p95 in milliseconds.
 
@@ -133,11 +242,12 @@ A [separate run](loadtest/results/phase1-load.json) scheduled 320 mixed-length r
 | HTTP status | Meaning |
 |---|---|
 | 200 | Model result, fresh exact hit or explicitly flagged stale result |
-| 400 | Invalid body or timeout header |
+| 400 | Invalid body, routing key or timeout header |
+| 401 | Missing or invalid tenant credential when quotas are configured |
 | 413 | Input exceeds the token budget or HTTP body limit |
-| 429 | Embedding, batching or backend queue full |
+| 429 | Queue full or tenant rate, concurrency or token budget exhausted |
 | 502 | Backend failed, timed out or returned invalid outputs |
-| 503 | Breaker rejected work and no allowed fallback exists |
+| 503 | No eligible replica or fallback, or the shared quota store is unavailable |
 | 504 | End-to-end request deadline expired |
 
 Queue and breaker rejections include `Retry-After`. When enabled, stale fallback is restricted to the same exact key within the grace interval while the breaker is open or refusing probes. The response includes `degraded: true`, `stale: true` and `X-Inference-Degraded: true` even when debugging is disabled.
@@ -161,13 +271,13 @@ Queue and breaker rejections include `Retry-After`. When enabled, stale fallback
 | `BREAKER_HALF_OPEN_MAX_PROBES` / `BREAKER_HALF_OPEN_SUCCESSES_TO_CLOSE` | 2 / 2 | Concurrent probes / successes required to close |
 | `EXPOSE_META` / `ADMIN_ENABLED` / `FAULT_INJECTION_ENABLED` | false | Debug details / gateway controls / backend fault controls |
 
-The [gateway](services/gateway/src/config.ts) and [backend](services/model-backend/src/config.ts) pin the real classifier revision. Custom deployments must set the same `REAL_MODEL_ID` and `REAL_MODEL_REVISION` on both services. The backend expects a binary classifier with negative and positive labels in that order. The optional embedder has its own [pinned revision](services/gateway/src/embedding/transformersEmbedder.ts).
+The [gateway](services/gateway/src/config.ts) and [backend](services/model-backend/src/config.ts) pin the real classifier revision. Single-version custom deployments should set matching `REAL_MODEL_ID` and `REAL_MODEL_REVISION` on both services. The backend expects a binary classifier with negative and positive labels in that order. The optional embedder has its own [pinned revision](services/gateway/src/embedding/transformersEmbedder.ts).
 
 ### Reading the metrics
 
-- At idle, `requests.total` equals the sum of `served_by` and `errors` for validated requests. Coalesced callers are a subset. Degraded serves count once.
-- `model_backend.calls` counts attempts. `model_backend.items` counts inputs submitted to those calls. Compare those numbers to separate batching savings from duplicate suppression.
+- At idle, `requests.total` equals the sum of `served_by` and `errors` for requests admitted to inference. See `quotas` for admission rejections. Coalesced callers are a subset. Degraded serves count once.
+- `model_backend.calls` counts attempts, including retries, probes and rollout checks. `model_backend.items` counts inputs submitted to those calls. Compare those numbers to separate batching savings from duplicate suppression.
 - Compare `batching.input_tokens` with `batching.padded_tokens` to see padding cost. Compare queue wait with model call and reported inference latency to locate delays.
 - `semantic_cache.shadow` reports candidate coverage, label disagreement and score drift. Percentiles use the latest 4,096 observations per latency tracker.
-
-This release targets a single deployment. Cache state and breaker history live in memory. There is no tenant isolation or authentication layer. Keep the demo controls private.
+- `versions[]` reports each pool's request count, live queue, replica calls, failovers, moving averages and breaker transitions. The top-level `circuit_breaker` and `batching.live` describe the stable pool.
+- `shared_cache` reports Redis readiness, hits, writes, invalid entries and errors. The local cache counters exclude Redis hits.

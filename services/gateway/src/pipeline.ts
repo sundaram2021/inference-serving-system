@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { DynamicBatcher, type Work } from './batching/batcher.js';
-import type { CircuitBreaker, Acquisition } from './breaker/circuitBreaker.js';
+import type { ReplicaPool, ItemOut } from './distributed/pool.js';
+import type { SharedStore } from './distributed/store.js';
 import type { SemanticCache, CacheHit } from './cache/semanticCache.js';
 import type { GatewayConfig } from './config.js';
 import {
@@ -15,14 +16,9 @@ import {
 import type { EmbeddingService } from './embedding/embeddingService.js';
 import type { Logger } from './logger.js';
 import type { GatewayMetrics } from './metrics/registry.js';
-import type { ModelClient } from './modelClient.js';
 import { SingleFlight } from './singleflight.js';
-import type { BackendBatchResponse, InferenceInput, ModelResult } from './types.js';
+import type { InferenceInput, ModelResult } from './types.js';
 
-interface ItemOut {
-  result: ModelResult;
-  backend: { inference_ms: number; queue_wait_ms: number; model: string };
-}
 interface Prediction {
   result: ModelResult;
   source: 'model' | 'cache' | 'cache_degraded';
@@ -40,58 +36,10 @@ export interface PipelineDeps {
   log: Logger;
   embeddings?: EmbeddingService;
   cache: SemanticCache<ModelResult>;
-  breaker: CircuitBreaker;
-  modelClient: ModelClient;
+  pool: ReplicaPool;
+  store?: SharedStore;
   metrics: GatewayMetrics;
   countTokens: (text: string) => number;
-}
-
-function validate(
-  resp: BackendBatchResponse,
-  inputs: InferenceInput[],
-  batchId: string,
-  cfg: GatewayConfig,
-): ItemOut[] {
-  if (
-    !resp ||
-    resp.batch_id !== batchId ||
-    !Array.isArray(resp.outputs) ||
-    resp.outputs.length !== inputs.length ||
-    resp.batch_size !== inputs.length ||
-    typeof resp.model !== 'string' ||
-    !resp.model ||
-    !Number.isFinite(resp.inference_ms) ||
-    resp.inference_ms < 0 ||
-    !Number.isFinite(resp.queue_wait_ms) ||
-    resp.queue_wait_ms < 0 ||
-    (cfg.modelMode === 'stub' && resp.revision !== undefined) ||
-    (cfg.modelMode === 'real' && (resp.model !== cfg.modelId || resp.revision !== cfg.modelRevision))
-  ) {
-    throw new Error('invalid batch response envelope');
-  }
-  const pending = new Set(inputs.map((i) => i.id));
-  const results = new Map<string, ModelResult>();
-  for (const output of resp.outputs) {
-    const r = output?.result;
-    if (
-      !r ||
-      !pending.delete(output.id) ||
-      typeof r.label !== 'string' ||
-      !r.label ||
-      (cfg.modelMode === 'real' && !['positive', 'negative'].includes(r.label)) ||
-      !Number.isFinite(r.score) ||
-      r.score < 0 ||
-      r.score > 1 ||
-      r.model !== resp.model ||
-      !Number.isSafeInteger(r.tokens) ||
-      r.tokens < 0
-    )
-      throw new Error('invalid or duplicate model result');
-    results.set(output.id, { model: r.model, label: r.label, score: r.score, tokens: r.tokens });
-  }
-  if (pending.size) throw new Error('missing model result');
-  const backend = { model: resp.model, inference_ms: resp.inference_ms, queue_wait_ms: resp.queue_wait_ms };
-  return inputs.map((i) => ({ result: results.get(i.id)!, backend }));
 }
 
 export class InferencePipeline {
@@ -103,7 +51,7 @@ export class InferencePipeline {
 
   constructor(private d: PipelineDeps) {
     this.batcher = new DynamicBatcher(
-      (inputs, id, signal) => this.call(inputs, id, signal),
+      (inputs, id, signal) => d.pool.call(inputs, id, signal),
       () => ({ ...d.cfg.batch, maxBatchSize: d.cfg.batch.maxSize }),
       {
         onDispatch: (_id, _size, tokens, padded) => {
@@ -113,36 +61,6 @@ export class InferencePipeline {
         onReject: () => d.metrics.queueRejections.inc(),
       },
     );
-  }
-
-  /** Every attempt has one outcome, including probes and malformed HTTP 200s. */
-  private async call(inputs: InferenceInput[], id: string, signal: AbortSignal, probe?: Acquisition) {
-    const { breaker, metrics, cfg, modelClient } = this.d;
-    const acq = probe ?? breaker.tryAcquire(false);
-    if (!acq.allowed) throw new CircuitOpenError(acq.retryAfterMs ?? cfg.breaker.cooldownMs);
-    const start = performance.now();
-    metrics.backendCalls.inc();
-    metrics.backendItems.inc(inputs.length);
-    metrics.batchSizes.record(inputs.length);
-    let ok = false;
-    try {
-      const resp = await modelClient.inferBatch(inputs, id, signal);
-      const results = validate(resp, inputs, id, cfg);
-      metrics.backendInferenceLatency.record(resp.inference_ms);
-      ok = true;
-      return results;
-    } finally {
-      const latencyMs = performance.now() - start;
-      metrics.modelCallLatency.record(latencyMs);
-      if (signal.aborted) {
-        metrics.backendCancelled.inc();
-        breaker.abandon(acq);
-      } else {
-        breaker.record(acq, { ok, latencyMs });
-        if (ok) metrics.backendSuccesses.inc();
-        else metrics.backendFailures.inc();
-      }
-    }
   }
 
   private cached(hit: CacheHit<ModelResult>, degraded: boolean): Prediction {
@@ -160,14 +78,28 @@ export class InferencePipeline {
     throw new CircuitOpenError(retry);
   }
 
-  private async compute(key: string, text: string, work: Work): Promise<Prediction> {
-    const { breaker, cache, embeddings, metrics, cfg, countTokens } = this.d;
+  private async compute(
+    key: string,
+    scope: string,
+    text: string,
+    work: Work,
+    cost?: number,
+  ): Promise<Prediction> {
+    const { pool, cache, embeddings, metrics, cfg, countTokens, store } = this.d;
     const signal = work.signal!;
     const epoch = cache.generation;
     const cacheEnabled = cfg.cache.enabled;
-    const retryAfter = breaker.rejectIfOpen();
+    if (cacheEnabled && store) {
+      const shared = await store.read(key, cfg);
+      signal.throwIfAborted();
+      if (shared && cfg.cache.enabled && epoch === cache.generation) {
+        cache.insert(key, null, shared.response, scope, shared.ageMs);
+        return this.cached(shared, false);
+      }
+    }
+    const retryAfter = pool.rejectIfOpen();
     if (retryAfter !== null) return this.unavailable(key, retryAfter);
-    const tokens = countTokens(text);
+    const tokens = cost ?? countTokens(text);
     if (tokens > cfg.batch.maxPaddedTokens) throw new TokenBudgetError();
     let vector: Float32Array | null = null,
       embedMs = 0;
@@ -183,20 +115,19 @@ export class InferencePipeline {
       }
     }
     signal.throwIfAborted();
-    const candidate = vector ? cache.candidate(vector) : null;
+    const candidate = vector ? cache.candidate(vector, scope) : null;
     if (work.deadline!() <= Date.now()) throw new DeadlineError();
     const input = { id: randomUUID(), text };
     let out: ItemOut, batch: { id: string; size: number; queue_wait_ms: number };
-    const probe = breaker.currentState() !== 'closed';
+    const probe = pool.probe();
     try {
       if (probe) {
-        const acq = breaker.tryAcquire();
-        if (!acq.allowed) return this.unavailable(key, acq.retryAfterMs ?? cfg.breaker.cooldownMs);
         batch = { id: 'probe-' + input.id, size: 1, queue_wait_ms: 0 };
         metrics.inputTokens.inc(tokens);
         metrics.paddedTokens.inc(tokens);
-        out = (await this.call([input], batch.id, signal, acq))[0]!;
+        out = (await pool.call([input], batch.id, signal, probe))[0]!;
       } else {
+        if (pool.currentState() !== 'closed') return this.unavailable(key, cfg.breaker.cooldownMs);
         const r = await this.batcher.enqueue(input, { ...work, tokens });
         out = r.output;
         batch = { id: r.batchId, size: r.batchSize, queue_wait_ms: r.queueWaitMs };
@@ -205,7 +136,7 @@ export class InferencePipeline {
     } catch (err) {
       const cause = err instanceof BatchError ? err.causeErr : err;
       if (cause instanceof CircuitOpenError) return this.unavailable(key, cause.retryAfterMs);
-      if (breaker.currentState() === 'open' && !signal.aborted) {
+      if (pool.currentState() === 'open' && !signal.aborted) {
         const stale = cache.exact(key, true);
         if (stale) return this.cached(stale, stale.stale);
       }
@@ -218,7 +149,8 @@ export class InferencePipeline {
     if (cacheEnabled && epoch === cache.generation && cfg.cache.enabled) {
       if (vector)
         cache.evaluate(candidate, agrees, (candidate?.response.score ?? result.score) - result.score);
-      cache.insert(key, vector, result);
+      cache.insert(key, vector, result, scope);
+      if (store) await store.write(key, result, cfg.cache.ttlMs);
     }
     return {
       result,
@@ -227,7 +159,7 @@ export class InferencePipeline {
       meta: {
         batch,
         backend: out.backend,
-        probe: probe || undefined,
+        probe: probe ? true : undefined,
         cache: {
           hit: false,
           shadow: candidate ? { similarity: candidate.similarity, label_agrees: agrees } : undefined,
@@ -241,30 +173,40 @@ export class InferencePipeline {
     requestId: string,
     signal?: AbortSignal,
     timeoutMs = this.d.cfg.requestTimeoutMs,
+    tenant: string | null = null,
+    cost?: number,
   ): Promise<HandleResult> {
     const start = performance.now(),
       deadline = Date.now() + timeoutMs;
-    const { metrics, cache, cfg, breaker } = this.d;
+    const { metrics, cache, cfg, pool } = this.d;
     metrics.requests.inc();
     metrics.rate.record();
-    const log: Record<string, unknown> = { request_id: requestId };
+    const log: Record<string, unknown> = { request_id: requestId, version: pool.version.name };
     const finish = (status: number, body: Record<string, unknown>, headers?: Record<string, string>) => {
       const elapsed = performance.now() - start;
       metrics.totalLatency.record(elapsed);
-      Object.assign(log, { status, total_ms: Math.round(elapsed), breaker_state: breaker.currentState() });
+      Object.assign(log, { status, total_ms: Math.round(elapsed), breaker_state: pool.currentState() });
       return { status, body, headers, logFields: log };
     };
-    // Each gateway serves one model and preprocessing configuration.
-    const key = JSON.stringify([cfg.modelMode, cfg.modelId, cfg.modelRevision, 'sentiment-v1', text]);
+    const scope = JSON.stringify([
+      tenant,
+      pool.version.name,
+      cfg.modelMode,
+      cfg.modelId,
+      cfg.modelRevision,
+      'sentiment-v1',
+    ]);
+    const key = JSON.stringify([scope, text]);
     try {
       if (signal?.aborted) throw new CancelledError();
+      if (timeoutMs <= 0) throw new DeadlineError();
       const hit = cache.exact(key);
       let value: Prediction,
         shared = false;
       if (hit) value = this.cached(hit, false);
       else {
         const flight = this.flights.run(cache.generation + ':' + key, deadline, signal, (work) =>
-          this.compute(key, text, work),
+          this.compute(key, scope, text, work, cost),
         );
         shared = flight.shared;
         if (shared) metrics.coalesced.inc();
@@ -291,9 +233,10 @@ export class InferencePipeline {
           ...(degraded ? { degraded: true, stale: true } : {}),
           meta: {
             ...meta,
+            version: pool.version.name,
             source,
             coalesced: shared,
-            breaker_state: breaker.currentState(),
+            breaker_state: pool.currentState(),
             latency: { total_ms: Math.round(performance.now() - start), embed_ms: embedMs },
           },
         },

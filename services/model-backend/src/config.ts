@@ -41,6 +41,7 @@ export interface BackendConfig {
   };
   real: {
     modelId: string;
+    threads: number;
   };
   maxBatchSize: number;
   maxTextLen: number;
@@ -64,6 +65,7 @@ export function loadConfig(): BackendConfig {
     },
     real: {
       modelId,
+      threads: intEnv('ONNX_THREADS', 0, 0, 256),
     },
     maxBatchSize: intEnv('MAX_BATCH_SIZE', 256, 1, 4096),
     faultEnabled: process.env.FAULT_INJECTION_ENABLED === 'true',

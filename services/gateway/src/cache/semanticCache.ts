@@ -20,6 +20,7 @@ interface Entry<T> {
   response: T;
   vector: Float32Array | null;
   createdAt: number;
+  scope: string;
 }
 
 const counters = () => ({
@@ -75,14 +76,14 @@ export class SemanticCache<T = unknown> {
     return { response: e.response, similarity: 1, ageMs, stale };
   }
 
-  candidate(vector: Float32Array): CacheHit<T> | null {
+  candidate(vector: Float32Array, scope = ''): CacheHit<T> | null {
     const o = this.opts();
     if (!o.enabled) return null;
     const now = this.now();
     let best: CacheHit<T> | null = null;
     for (const e of this.entries.values()) {
       const ageMs = now - e.createdAt;
-      if (ageMs > o.ttlMs || !e.vector || e.vector.length !== vector.length) continue;
+      if (e.scope !== scope || ageMs > o.ttlMs || !e.vector || e.vector.length !== vector.length) continue;
       const similarity = Math.min(1, dot(vector, e.vector));
       if (similarity >= o.similarityThreshold && (!best || similarity > best.similarity))
         best = { response: e.response, similarity, ageMs, stale: false };
@@ -99,7 +100,7 @@ export class SemanticCache<T = unknown> {
     this.stats.scoreError += Math.abs(scoreError);
   }
 
-  insert(key: string, vector: Float32Array | null, response: T) {
+  insert(key: string, vector: Float32Array | null, response: T, scope = '', ageMs = 0) {
     const o = this.opts();
     if (!o.enabled) return;
     this.entries.delete(key);
@@ -107,7 +108,7 @@ export class SemanticCache<T = unknown> {
       this.entries.delete(this.entries.keys().next().value!);
       this.stats.evictions++;
     }
-    this.entries.set(key, { response, vector, createdAt: this.now() });
+    this.entries.set(key, { response, vector, scope, createdAt: this.now() - ageMs });
     this.stats.insertions++;
   }
 

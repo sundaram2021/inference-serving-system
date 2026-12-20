@@ -33,6 +33,15 @@ describe('exact cache and read-only similarity candidates', () => {
     cache.insert('b', v(0.94), 'B');
     expect(cache.candidate(v(1))?.response).toBe('A');
   });
+  it('isolates shadow comparisons and retains the original age of a shared prediction', () => {
+    const { cache, tick } = setup();
+    cache.insert('a', v(1), 'private', 'tenant-one/v1', 900);
+    expect(cache.candidate(v(1), 'tenant-two/v1')).toBeNull();
+    expect(cache.candidate(v(1), 'tenant-one/v2')).toBeNull();
+    expect(cache.candidate(v(1), 'tenant-one/v1')?.response).toBe('private');
+    tick(101);
+    expect(cache.exact('a')).toBeNull();
+  });
   it('misses below threshold', () => {
     const { cache } = setup();
     cache.insert('a', v(0.8999), 'A');

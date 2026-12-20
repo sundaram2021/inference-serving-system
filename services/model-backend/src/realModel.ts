@@ -15,6 +15,7 @@ export class RealModel {
     private faults: FaultInjector,
     private revision: string,
     limit: number,
+    private threads = 0,
   ) {
     this.device = new Semaphore(1, limit);
   }
@@ -31,6 +32,8 @@ export class RealModel {
     this.model = await AutoModelForSequenceClassification.from_pretrained(this.name, {
       ...options,
       dtype: 'q8',
+      // Co-located replicas must not each allocate a full host-sized thread pool.
+      session_options: this.threads ? { intraOpNumThreads: this.threads, interOpNumThreads: 1 } : {},
     });
     const labels = (this.model.config as { id2label?: Record<number, string> }).id2label;
     if (

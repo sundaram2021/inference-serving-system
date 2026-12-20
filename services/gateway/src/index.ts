@@ -6,7 +6,7 @@ async function main(): Promise<void> {
   log.info(
     {
       port: cfg.port,
-      model_backend: cfg.modelBackendUrl,
+      model_mode: cfg.modelMode,
       batch: cfg.batch,
       cache: {
         enabled: cfg.cache.enabled,

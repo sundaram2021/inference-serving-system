@@ -1,0 +1,70 @@
+name: inference-distributed
+
+x-backend: &backend
+  build: ./services/model-backend
+  restart: unless-stopped
+  environment:
+    MODEL_MODE: real
+    ONNX_THREADS: "2"
+  healthcheck:
+    test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8081/healthz').then(r=>process.exit(r.ok?0:1))"]
+    interval: 5s
+    timeout: 3s
+    retries: 60
+
+x-gateway: &gateway
+  build: ./services/gateway
+  restart: unless-stopped
+  depends_on:
+    redis: {condition: service_healthy}
+    east: {condition: service_healthy}
+    west: {condition: service_healthy}
+    green: {condition: service_healthy}
+  environment:
+    MODEL_MODE: real
+    REDIS_URL: redis://redis:6379
+    ROLLOUT_TOKEN: ${ROLLOUT_TOKEN:?Generate a separate rollout token}
+    TENANTS_JSON: >-
+      [{"id":"demo","apiKey":"${TENANT_KEY:?Generate a tenant key}","rps":100,"burst":100,
+      "maxInFlight":64,"maxTokens":512,"tokensPerMinute":60000}]
+    MODEL_REGISTRY: >-
+      {"stable":"v1","versions":[
+        {"name":"v1","replicas":[{"id":"east","url":"http://east:8081"},{"id":"west","url":"http://west:8081"}]},
+        {"name":"v2","modelId":"onnx-community/distilbert-base-uncased-finetuned-sst-2-english-ONNX",
+         "revision":"fd49941c1b822846cb14970cdf430a7cfbe0f5b9",
+         "replicas":[{"id":"green","url":"http://green:8081"}]}]}
+  healthcheck:
+    test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8080/healthz').then(r=>process.exit(r.ok?0:1))"]
+    interval: 5s
+    timeout: 3s
+    retries: 36
+
+services:
+  redis:
+    image: redis:7.4-alpine
+    command: ["redis-server", "--appendonly", "yes", "--maxmemory", "256mb", "--maxmemory-policy", "noeviction"]
+    restart: unless-stopped
+    volumes: ["state:/data"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 3s
+      timeout: 2s
+      retries: 20
+  east: *backend
+  west: *backend
+  green:
+    <<: *backend
+    environment:
+      MODEL_MODE: real
+      ONNX_THREADS: "2"
+      REAL_MODEL_ID: onnx-community/distilbert-base-uncased-finetuned-sst-2-english-ONNX
+      REAL_MODEL_REVISION: fd49941c1b822846cb14970cdf430a7cfbe0f5b9
+  gateway-a:
+    <<: *gateway
+    ports: ["127.0.0.1:8080:8080"]
+  gateway-b:
+    <<: *gateway
+    ports: ["127.0.0.1:8082:8080"]
+
+volumes:
+  state:
