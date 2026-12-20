@@ -1,4 +1,4 @@
-.PHONY: up down install build test loadtest clean test-real test-distributed bench-failover bench-real demo
+.PHONY: up down install build test loadtest clean test-real test-distributed test-monitoring bench-failover bench-real demo
 
 ## Start the full system (gateway + model backend) in one command
 up:
@@ -27,6 +27,9 @@ test-real: build
 
 test-distributed: build
 	node --test loadtest/distributed.test.mjs
+
+test-monitoring: build
+	node --test loadtest/monitoring.test.mjs
 
 bench-failover: build
 	SAVE_FAILOVER_REPORT=1 node --test loadtest/distributed.test.mjs

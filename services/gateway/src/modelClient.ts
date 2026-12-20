@@ -1,4 +1,5 @@
 /** Thin HTTP client for the model backend, with per-call timeout. */
+import type { GatewayConfig } from './config.js';
 import { BackendHttpError } from './errors.js';
 import type { BackendBatchResponse, InferenceInput } from './types.js';
 
@@ -33,12 +34,22 @@ export class ModelClient {
     return (await res.json()) as BackendBatchResponse;
   }
 
-  async health(): Promise<boolean> {
+  async health(cfg: GatewayConfig): Promise<boolean> {
     try {
       const res = await fetch(`${this.opts().baseUrl}/healthz`, {
-        signal: AbortSignal.timeout(2_000),
+        signal: AbortSignal.timeout(1500),
+        redirect: 'error',
       });
-      return res.ok;
+      if (!res.ok) {
+        await res.body?.cancel();
+        return false;
+      }
+      const body = (await res.json()) as Record<string, unknown>;
+      return (
+        body.status === 'ok' &&
+        body.mode === cfg.modelMode &&
+        (cfg.modelMode === 'stub' || (body.model === cfg.modelId && body.revision === cfg.modelRevision))
+      );
     } catch {
       return false;
     }

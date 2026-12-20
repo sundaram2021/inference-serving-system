@@ -133,6 +133,8 @@ export async function buildBackend(overrides: Partial<BackendConfig> = {}): Prom
     },
   );
 
+  // The listener starts only after model initialization completes.
+  app.get('/readyz', async () => ({ status: 'ready', mode: cfg.mode }));
   app.get('/healthz', async () => ({
     status: 'ok',
     model: model.name,

@@ -1,0 +1,362 @@
+{
+  "uid": "inference",
+  "title": "Inference serving",
+  "schemaVersion": 39,
+  "version": 1,
+  "editable": false,
+  "refresh": "5s",
+  "time": {
+    "from": "now-15m",
+    "to": "now"
+  },
+  "panels": [
+    {
+      "id": 1,
+      "title": "Responses per second",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "inference-prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "reqps",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (status) (rate(inference_http_responses_total[1m]))",
+          "legendFormat": "HTTP {{status}}",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "inference-prometheus"
+          }
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "title": "Latency · p95",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "inference-prometheus"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 0,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "histogram_quantile(0.95, sum by (le) (rate(inference_http_request_duration_seconds_bucket[1m])))",
+          "legendFormat": "http_request",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "inference-prometheus"
+          }
+        },
+        {
+          "refId": "B",
+          "expr": "histogram_quantile(0.95, sum by (le) (rate(inference_queue_duration_seconds_bucket[1m])))",
+          "legendFormat": "queue",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "inference-prometheus"
+          }
+        },
+        {
+          "refId": "C",
+          "expr": "histogram_quantile(0.95, sum by (le) (rate(inference_model_duration_seconds_bucket[1m])))",
+          "legendFormat": "model",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "inference-prometheus"
+          }
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "title": "Traffic by version",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "inference-prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 8,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "reqps",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (version) (rate(inference_version_requests_total[1m]))",
+          "legendFormat": "{{version}}",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "inference-prometheus"
+          }
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "title": "Predictions by source",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "inference-prometheus"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 8,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "reqps",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (source) (rate(inference_predictions_total[1m]))",
+          "legendFormat": "{{source}}",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "inference-prometheus"
+          }
+        }
+      ]
+    },
+    {
+      "id": 5,
+      "title": "Pending items",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "inference-prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 16,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (version) (inference_queue_depth)",
+          "legendFormat": "{{version}}",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "inference-prometheus"
+          }
+        }
+      ]
+    },
+    {
+      "id": 6,
+      "title": "Attempts per replica",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "inference-prometheus"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 16,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ops",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (version,replica,outcome) (rate(inference_replica_attempts_total[1m]))",
+          "legendFormat": "{{version}} / {{replica}} · {{outcome}}",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "inference-prometheus"
+          }
+        }
+      ]
+    },
+    {
+      "id": 7,
+      "title": "Open or probing circuits",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "inference-prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 24,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "max by (version,replica) (1 - inference_replica_circuit_state{state=\"closed\"})",
+          "legendFormat": "{{version}} / {{replica}}",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "inference-prometheus"
+          }
+        }
+      ]
+    },
+    {
+      "id": 8,
+      "title": "Failovers per minute",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "inference-prometheus"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 24,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (version,replica) (increase(inference_replica_failovers_total[1m]))",
+          "legendFormat": "{{version}} / {{replica}}",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "inference-prometheus"
+          }
+        }
+      ]
+    },
+    {
+      "id": 9,
+      "title": "Redis ready",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "inference-prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 32,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "inference_redis_ready",
+          "legendFormat": "{{instance}}",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "inference-prometheus"
+          }
+        }
+      ]
+    },
+    {
+      "id": 10,
+      "title": "Admission events",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "inference-prometheus"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 32,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ops",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (reason) (rate(inference_admission_events_total[1m]))",
+          "legendFormat": "{{reason}}",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "inference-prometheus"
+          }
+        }
+      ]
+    }
+  ]
+}

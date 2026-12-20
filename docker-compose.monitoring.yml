@@ -1,0 +1,25 @@
+# Overlay for docker-compose.distributed.yml
+services:
+  prometheus:
+    image: prom/prometheus:v3.5.0
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.retention.time=24h
+    ports: ["127.0.0.1:9090:9090"]
+    volumes:
+      - ./ops/monitoring:/etc/prometheus:ro
+    restart: unless-stopped
+  grafana:
+    image: grafana/grafana:12.1.1
+    depends_on: [prometheus]
+    environment:
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_PASSWORD:?Set a local Grafana password}
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /var/lib/grafana/dashboards/inference.json
+    ports: ["127.0.0.1:3000:3000"]
+    volumes:
+      - ./ops/monitoring/datasource.yml:/etc/grafana/provisioning/datasources/default.yml:ro
+      - ./ops/monitoring/provider.yml:/etc/grafana/provisioning/dashboards/default.yml:ro
+      - ./ops/monitoring/inference.json:/var/lib/grafana/dashboards/inference.json:ro
+    restart: unless-stopped

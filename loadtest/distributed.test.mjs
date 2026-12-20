@@ -103,6 +103,7 @@ after(() => fixture.close());
 test('both real replicas handle simultaneous batches with no dropped or duplicated items', async () => {
   for (const m of [...Object.values(models), green]) assert.equal((await health(m)).mode, 'real');
   assert.equal((await health(green)).revision, revision);
+  assert.equal((await http(a, '/readyz')).status, 200);
   const results = await Promise.all(
     Array.from({ length: 32 }, (_, i) => infer(a, 'I ' + (i % 2 ? 'hate' : 'love') + ' this movie ' + i)),
   );
@@ -196,6 +197,7 @@ test('total pool outage fails fast on new work and recovers without a gateway re
     const before = (await metrics(a)).model_backend.calls;
     const denied = await infer(a, 'No peer can help.');
     assert.equal(denied.status, 503);
+    assert.equal((await http(a, '/readyz')).status, 503);
     assert.equal((await metrics(a)).model_backend.calls, before);
     assert.equal(valid(await infer(a, 'This is a brilliant film.')).source, 'cache');
   } finally {
@@ -382,6 +384,8 @@ test('Redis outage fails closed for distributed quotas, cache-only mode keeps se
   try {
     await eventually(async () => !(await metrics(plain)).shared_cache.ready);
     assert.equal((await infer(a, 'Redis is down.')).body.error, 'quota_store_unavailable');
+    assert.equal((await http(a, '/readyz')).status, 503);
+    assert.equal((await http(plain, '/readyz')).status, 200);
     assert.equal((await update(b, { generation: initial.generation, stable: 'v2' })).status, 503);
     valid(await infer(plain, 'Cache offline prediction', null));
   } finally {
@@ -401,6 +405,11 @@ test('Redis outage fails closed for distributed quotas, cache-only mode keeps se
     );
     assert.equal(m.requests.in_flight, 0);
     assert.equal(m.requests.active_keys, 0);
+    assert.equal((await http(g, '/readyz')).status, 200);
+    const scrape = await (await fetch(g.url + '/metrics/prometheus')).text();
+    assert.ok(scrape.includes('inference_backend_duration_seconds_count ' + m.model_backend.calls + '\n'));
+    assert.ok(scrape.includes('inference_model_duration_seconds_count ' + m.model_backend.successes + '\n'));
+    assert.ok(!scrape.includes(tenants[0].apiKey));
     assert.ok(m.versions.every((v) => v.replicas.every((r) => r.in_flight === 0)));
   }
 });

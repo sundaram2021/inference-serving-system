@@ -1,0 +1,35 @@
+groups:
+  - name: serving
+    rules:
+      - alert: GatewayUnreachable
+        expr: up{job="inference"} == 0
+        for: 30s
+        labels: {severity: critical}
+        annotations:
+          summary: "Gateway {{ $labels.instance }} cannot be scraped"
+      - alert: ReplicaUnavailable
+        expr: inference_replica_circuit_state{state="closed"} == 0
+        for: 1m
+        labels: {severity: warning}
+        annotations:
+          summary: "Replica {{ $labels.version }}/{{ $labels.replica }} has not recovered on {{ $labels.instance }}"
+      - alert: RedisUnavailable
+        expr: inference_redis_ready == 0
+        for: 15s
+        labels: {severity: critical}
+        annotations:
+          summary: "Redis is unavailable on {{ $labels.instance }}. Check shared admission."
+      - alert: InferenceErrorRate
+        expr: |
+          sum(rate(inference_http_responses_total{status=~"5.."}[2m]))
+          / sum(rate(inference_http_responses_total[2m])) > 0.05
+        for: 2m
+        labels: {severity: critical}
+        annotations:
+          summary: "More than 5% of inference responses are server errors"
+      - alert: InferenceLatency
+        expr: histogram_quantile(0.95, sum by (le) (rate(inference_http_request_duration_seconds_bucket[2m]))) > 0.25
+        for: 2m
+        labels: {severity: warning}
+        annotations:
+          summary: "HTTP p95 exceeds the demo target of 250 ms"

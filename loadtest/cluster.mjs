@@ -17,7 +17,7 @@ export async function eventually(check, timeout = 6000) {
   } while (Date.now() < deadline);
   throw new Error('Timed out waiting for ' + check.toString().slice(0, 150));
 }
-async function freePort() {
+export async function freePort() {
   const server = createServer().listen(0, host);
   await once(server, 'listening');
   const port = server.address().port;

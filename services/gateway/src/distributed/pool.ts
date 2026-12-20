@@ -226,6 +226,11 @@ export class ReplicaPool {
     }
     throw failure ?? new CircuitOpenError(this.rejectIfOpen() ?? this.cfg.breaker.cooldownMs);
   }
+  async ready() {
+    // Half-open pools need a chance to receive recovery traffic.
+    const eligible = this.members.filter((r) => r.breaker.currentState() !== 'open');
+    return (await Promise.all(eligible.map((r) => r.client.health(this.cfg)))).some(Boolean);
+  }
   async warm() {
     const signal = AbortSignal.timeout(this.cfg.requestTimeoutMs);
     // A successful probe alone may leave the whole pool half-open. Only publish

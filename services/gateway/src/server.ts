@@ -12,6 +12,7 @@ import {
 } from './config.js';
 import { createEmbeddingService, EmbeddingService } from './embedding/embeddingService.js';
 import { createLogger, type Logger } from './logger.js';
+import { prometheus } from './metrics/prometheus.js';
 import { GatewayMetrics } from './metrics/registry.js';
 import { loadCluster } from './distributed/config.js';
 import { ReplicaPool } from './distributed/pool.js';
@@ -80,6 +81,12 @@ export async function buildGateway(
   const router = new Router(cluster, pools, store);
   await router.register(app);
   const stable = () => deployments.get(router.current.stable)!;
+
+  app.addHook('onResponse', async (req, reply) => {
+    if (req.routeOptions.url !== '/infer') return;
+    metrics.responses.set(reply.statusCode, (metrics.responses.get(reply.statusCode) ?? 0) + 1);
+    metrics.httpLatency.record(reply.elapsedTime);
+  });
 
   app.post(
     '/infer',
@@ -162,6 +169,32 @@ export async function buildGateway(
       }
     },
   );
+
+  app.get('/metrics/prometheus', async (_req, reply) => {
+    reply.type('text/plain; version=0.0.4; charset=utf-8');
+    return prometheus({
+      metrics,
+      deployments: all,
+      route: router.current,
+      quotas,
+      store,
+      embeddings: embeddings?.latency,
+    });
+  });
+
+  app.get('/readyz', async (_req, reply) => {
+    const route = router.current;
+    const active = [...pools.values()].filter(
+      (p) =>
+        (p.version.name === route.stable && route.percent < 100) ||
+        (p.version.name === route.canary && route.percent > 0),
+    );
+    const checks = await Promise.all(active.map((p) => p.ready()));
+    const ok = checks.every(Boolean) && (!quotas.enabled || !store || store.ready);
+    return reply
+      .code(ok ? 200 : 503)
+      .send({ status: ok ? 'ready' : 'unavailable', generation: route.generation });
+  });
 
   app.get('/metrics', async () => {
     const now = Date.now();

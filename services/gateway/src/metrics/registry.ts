@@ -36,7 +36,34 @@ export interface LatencySnapshot {
   max: number | null;
 }
 
+// Upper bounds in milliseconds. Counters cover every observation since reset,
+// independently of the finite reservoir used to estimate JSON percentiles.
+const latencyBounds = [
+  1,
+  2.5,
+  5,
+  10,
+  20,
+  25,
+  50,
+  100,
+  150,
+  200,
+  250,
+  350,
+  500,
+  750,
+  1000,
+  2000,
+  5000,
+  10000,
+  30000,
+  60000,
+  Infinity,
+];
+
 export class LatencyTracker {
+  private bins = new Float64Array(latencyBounds.length);
   private buf: Float64Array;
   private idx = 0;
   private filled = 0;
@@ -49,12 +76,24 @@ export class LatencyTracker {
   }
 
   record(ms: number): void {
+    let i = 0;
+    while (ms > latencyBounds[i]!) i++;
+    this.bins[i]!++;
     this.buf[this.idx] = ms;
     this.idx = (this.idx + 1) % this.buf.length;
     if (this.filled < this.buf.length) this.filled++;
     this._count++;
     this._sum += ms;
     if (ms > this._max) this._max = ms;
+  }
+
+  histogram() {
+    let cumulative = 0;
+    const buckets = latencyBounds.map((ms, i) => ({
+      le: ms === Infinity ? '+Inf' : String(ms / 1000),
+      count: (cumulative += this.bins[i]!),
+    }));
+    return { buckets, count: this._count, seconds: this._sum / 1000 };
   }
 
   snapshot(): LatencySnapshot {
@@ -75,6 +114,7 @@ export class LatencyTracker {
   }
 
   reset(): void {
+    this.bins.fill(0);
     this.idx = 0;
     this.filled = 0;
     this._count = 0;
@@ -173,6 +213,8 @@ export class GatewayMetrics {
   readonly rejected503 = new Counter();
   readonly errors502 = new Counter();
 
+  readonly httpLatency = new LatencyTracker();
+  readonly responses = new Map<number, number>();
   readonly totalLatency = new LatencyTracker();
   readonly modelCallLatency = new LatencyTracker();
   readonly backendInferenceLatency = new LatencyTracker();
@@ -203,6 +245,8 @@ export class GatewayMetrics {
     this.rejected429.reset();
     this.rejected503.reset();
     this.errors502.reset();
+    this.responses.clear();
+    this.httpLatency.reset();
     this.totalLatency.reset();
     this.modelCallLatency.reset();
     this.backendInferenceLatency.reset();

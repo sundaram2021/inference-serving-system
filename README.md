@@ -196,9 +196,10 @@ The real-model commands run their own services on ephemeral loopback ports. They
 
 | Command | Coverage |
 |---|---|
-| `make test` | 99 unit and integration tests with deterministic doubles and the stub |
+| `make test` | 102 unit and integration tests with deterministic doubles and the stub |
 | `make test-real` | Eight HTTP tests using pinned DistilBERT and MiniLM, including cancellations, overload, stale fallback and recovery |
 | `make test-distributed` | Ten real-model scenarios using Redis 7 and independent processes, including hard process termination, timeout, recovery, canary, rollback and quota enforcement |
+| `make test-monitoring` | Scrape real CPU inference using local `redis-server`, `prometheus` and `promtool`, then evaluate the dashboard queries |
 | `make bench-failover` | Run the distributed suite and regenerate the incident chart and per-request data |
 | `make bench-real` | Three rounds of four scheduling policies at 1, 8 and 32 concurrent clients |
 | `make loadtest` | Batching, exact and shadow cache checks, forced failure and recovery, mixed-length bursts |
@@ -272,6 +273,21 @@ Queue and breaker rejections include `Retry-After`. When enabled, stale fallback
 | `EXPOSE_META` / `ADMIN_ENABLED` / `FAULT_INJECTION_ENABLED` | false | Debug details / gateway controls / backend fault controls |
 
 The [gateway](services/gateway/src/config.ts) and [backend](services/model-backend/src/config.ts) pin the real classifier revision. Single-version custom deployments should set matching `REAL_MODEL_ID` and `REAL_MODEL_REVISION` on both services. The backend expects a binary classifier with negative and positive labels in that order. The optional embedder has its own [pinned revision](services/gateway/src/embedding/transformersEmbedder.ts).
+
+### Health and monitoring
+
+Use `GET /healthz` for process liveness. `GET /readyz` on a gateway checks the model identity of eligible replicas for every version receiving traffic. It also checks the Redis connection when tenant admission depends on it. Readiness returns 503 during a full outage and allows half-open pools to receive recovery probes. Neither health endpoint runs inference or records breaker outcomes.
+
+The JSON counters remain at `GET /metrics`. Prometheus can scrape `GET /metrics/prometheus` for cumulative histograms and bounded labels. The HTTP histogram includes validation, quota admission and sending the response. The pipeline histogram starts after admission. Queue, inference, backend round-trip and optional embedding histograms measure different parts of a prediction. Each histogram covers all observations since startup or reset.
+
+To add a [Grafana dashboard](ops/monitoring/inference.json) and [five alert rules](ops/monitoring/alerts.yml), keep both distributed credentials exported, then run the following.
+
+```sh
+export GRAFANA_PASSWORD="$(openssl rand -hex 24)"
+docker compose -f docker-compose.distributed.yml -f docker-compose.monitoring.yml up -d --build
+```
+
+Open [Grafana](http://127.0.0.1:3000) as `admin` with that password, or [Prometheus](http://127.0.0.1:9090) for individual queries. The demo retains 24 hours of samples while the container runs. Alert rules are evaluated locally. External notifications require a separate Alertmanager configuration.
 
 ### Reading the metrics
 
