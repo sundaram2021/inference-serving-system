@@ -1,4 +1,4 @@
-.PHONY: up down install build test loadtest clean test-real test-distributed test-monitoring bench-failover bench-real demo
+.PHONY: up down install build test loadtest clean test-real test-distributed test-monitoring test-showcase showcase bench-failover bench-real demo
 
 ## Start the full system (gateway + model backend) in one command
 up:
@@ -30,6 +30,14 @@ test-distributed: build
 
 test-monitoring: build
 	node --test loadtest/monitoring.test.mjs
+
+test-showcase: build
+	node --test loadtest/showcase.test.mjs
+
+showcase:
+	@(cd services/model-backend && npm ls --depth=0 >/dev/null 2>&1) && (cd services/gateway && npm ls --depth=0 >/dev/null 2>&1) || $(MAKE) install
+	$(MAKE) build
+	TRANSFORMERS_CACHE_DIR="$${TRANSFORMERS_CACHE_DIR:-$(CURDIR)/.hf-cache}" node showcase/server.mjs
 
 bench-failover: build
 	SAVE_FAILOVER_REPORT=1 node --test loadtest/distributed.test.mjs

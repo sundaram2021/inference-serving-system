@@ -1,0 +1,116 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <meta name="color-scheme" content="dark" />
+    <title>Inference Lab · CPU serving</title>
+    <link rel="stylesheet" href="/style.css" />
+    <script defer src="/app.js"></script>
+  </head>
+  <body>
+    <header>
+      <nav>
+        <div class="brand">
+          <svg viewBox="0 0 40 32" aria-hidden="true"><path d="M4 14v6m8-12v17m8-22v26m8-18v12m8-9v4" /></svg>
+          Inference Lab
+        </div>
+        <span class="tag">LOCAL CPU</span>
+        <div class="spacer"></div>
+        <span id="status" role="status">Connecting</span>
+        <button id="replay" disabled>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 10a9 9 0 1 1 2 8M3 3v7h7" /></svg>Replay
+          demo
+        </button>
+      </nav>
+    </header>
+    <main>
+      <div class="heading">
+        <div>
+          <h1>Replica failover</h1>
+          <p>East gets a 1.5 s delay. West takes over while the gateway probes east for recovery.</p>
+        </div>
+        <div class="spec">DistilBERT SST-2 <span>·</span> ONNX q8</div>
+      </div>
+      <div id="error" role="alert" hidden></div>
+      <div class="grid">
+        <section class="trend">
+          <div class="row">
+            <h2>Request latency</h2>
+            <div class="legend"><span>On time</span><span>Late</span></div>
+          </div>
+          <div class="kpis">
+            <div>Correct<span id="correct">—</span></div>
+            <div>Within 250 ms<span id="timely">—</span></div>
+            <div>Retried<span id="retries">—</span></div>
+            <div>p95 latency<span id="p95">—</span></div>
+          </div>
+          <div id="canvas">
+            <svg
+              id="chart"
+              role="img"
+              aria-label="Latency in milliseconds by request, grouped into six test stages"
+            ></svg
+            ><output id="tip" hidden></output><span id="waiting">Waiting for the first 32 requests</span>
+          </div>
+          <div id="stages" aria-label="Inspect a test stage"></div>
+        </section>
+        <section class="details">
+          <div class="row">
+            <h2>Serving replicas</h2>
+            <span id="ordinal" class="mono"></span>
+          </div>
+          <div id="workers"></div>
+          <div class="note">
+            <span id="stageLabel" class="mono">TEST SEQUENCE</span>
+            <div id="detail">
+              The dashboard will show observed results for each stage. Select any stage below the chart to
+              inspect it.
+            </div>
+            <button id="all" class="plain" disabled>Show full run ↗</button>
+          </div>
+        </section>
+        <section class="bench">
+          <div class="row">
+            <h2>Batching policies</h2>
+            <div class="tabs">
+              <button data-metric="rps" aria-pressed="true">Req/s</button
+              ><button data-metric="p95" aria-pressed="false">p95</button>
+            </div>
+          </div>
+          <p>96 requests per policy, 16 clients, cache disabled</p>
+          <div id="bars"></div>
+        </section>
+        <section class="review">
+          <h2>Try the classifier</h2>
+          <form>
+            <label for="text">Enter a short English review</label>
+            <textarea id="text" rows="2" maxlength="2048" required>
+I loved this movie. I would watch it again!</textarea>
+            <div class="row">
+              <button id="predict" disabled>Predict →</button><output id="output" aria-live="polite"></output>
+            </div>
+          </form>
+        </section>
+        <section class="shadow">
+          <div class="row">
+            <h2>Cache safety</h2>
+            <div class="tabs">
+              <button data-pair="0" aria-pressed="true">Negation</button
+              ><button data-pair="1" aria-pressed="false">Polarity</button>
+            </div>
+          </div>
+          <p>MiniLM compares these reviews. DistilBERT classifies each one independently.</p>
+          <div id="examples"></div>
+        </section>
+      </div>
+      <footer>
+        Measured on this machine · 350 ms attempt timeout · 2 CPU threads per replica<a
+          href="/api/state"
+          download="inference-run.json"
+          >Export run ↓</a
+        >
+      </footer>
+    </main>
+  </body>
+</html>

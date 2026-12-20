@@ -50,3 +50,14 @@ jobs:
           node --test loadtest/real.test.mjs
           node --test loadtest/distributed.test.mjs
           node --test loadtest/monitoring.test.mjs
+          node --test loadtest/showcase.test.mjs
+
+  containers:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Serve real models through the distributed Compose stack
+        run: bash ops/verify-stack.sh
