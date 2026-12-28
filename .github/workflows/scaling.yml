@@ -1,0 +1,59 @@
+name: Verify serving and scaling
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'services/**'
+      - 'ops/**'
+      - 'loadtest/**.mjs'
+      - 'docker-compose.gpu.yml'
+      - '.github/workflows/scaling.yml'
+  pull_request:
+    paths:
+      - 'services/**'
+      - 'ops/**'
+      - 'loadtest/**.mjs'
+      - 'docker-compose.gpu.yml'
+      - '.github/workflows/scaling.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  kind:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Validate CPU and GPU deployment profiles
+        run: |
+          export LLM_API_KEY="$(openssl rand -hex 32)" TENANTS_JSON='[]'
+          docker compose -f docker-compose.yml -f docker-compose.gpu.yml config --quiet
+          helm version
+          python3 -c 'import yaml' || python3 -m pip install PyYAML==6.0.3
+          make test-chart
+      - name: Verify real classification and horizontal scaling across two kind workers
+        run: |
+          command -v kind || go install sigs.k8s.io/kind@v0.30.0
+          export PATH="$(go env GOPATH)/bin:$PATH"
+          make test-kind
+  chat:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Check chat, streaming and classification with real models and Redis
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends redis-server
+          make install
+          SOAK_SECONDS=30 INFER_CLIENTS=16 CHAT_CLIENTS=2 make soak-local
+          cat loadtest/results/run-soak.json

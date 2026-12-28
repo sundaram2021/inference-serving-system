@@ -1,3 +1,4 @@
+import { chatSettings, registerChat } from './chat.js';
 import { createTokenCounter } from './batching/tokenizer.js';
 import type { ModelResult } from './types.js';
 import Fastify, { type FastifyInstance } from 'fastify';
@@ -42,6 +43,10 @@ export async function buildGateway(
 ): Promise<BuiltGateway> {
   const cfg = mergeConfig(loadConfig(), overrides);
   const cluster = loadCluster(cfg, injected.clusterEnv);
+  const chat = chatSettings(
+    injected.clusterEnv ?? process.env,
+    cluster.clients.map((c) => c.apiKey),
+  );
   const log = createLogger(cfg.logLevel, 'gateway');
   const metrics = new GatewayMetrics();
 
@@ -49,7 +54,11 @@ export async function buildGateway(
     injected.embeddings ?? (cfg.cache.mode === 'shadow' ? await createEmbeddingService(cfg, log) : undefined);
   const cache = new SemanticCache<ModelResult>(() => cfg.cache);
   const store = cluster.redisUrl ? new SharedStore(cluster) : undefined;
-  const quotas = new Quotas(cluster.clients, cfg.requestTimeoutMs + 2000, store);
+  const quotas = new Quotas(
+    cluster.clients,
+    Math.max(cfg.requestTimeoutMs, chat?.LLM_TIMEOUT_MS ?? 0) + 2000,
+    store,
+  );
   const pools = new Map<string, ReplicaPool>();
   const deployments = new Map<
     string,
@@ -80,6 +89,7 @@ export async function buildGateway(
   await store?.start();
   const router = new Router(cluster, pools, store);
   await router.register(app);
+  if (chat) registerChat(app, chat, quotas, metrics);
   const stable = () => deployments.get(router.current.stable)!;
 
   app.addHook('onResponse', async (req, reply) => {
@@ -249,6 +259,17 @@ export async function buildGateway(
       semantic_cache: { mode: cfg.cache.mode, ...cache.snapshot() },
       circuit_breaker:
         pool.members.length === 1 ? pool.members[0]!.breaker.snapshot() : { state: pool.currentState() },
+      chat: chat
+        ? {
+            model: chat.LLM_MODEL,
+            in_flight: metrics.chatActive,
+            succeeded: metrics.chatSuccess.value,
+            failed: metrics.chatFailed.value,
+            overloaded: metrics.chatOverload.value,
+            cancelled: metrics.chatCancelled.value,
+            latency_ms: metrics.chatLatency.snapshot(),
+          }
+        : undefined,
       rollout: router.current,
       versions: all.map((d) => ({
         name: d.pool.version.name,
@@ -307,6 +328,7 @@ export async function buildGateway(
     app.post('/admin/metrics/reset', async (_req, reply) => {
       if (
         metrics.inFlight ||
+        metrics.chatActive ||
         metrics.backendCalls.value !==
           metrics.backendFailures.value + metrics.backendSuccesses.value + metrics.backendCancelled.value ||
         all.some((d) => d.pipeline.batcher.stats().inFlight) ||

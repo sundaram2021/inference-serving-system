@@ -1,10 +1,13 @@
+import { createRequire } from 'node:module';
+import { dirname, join } from 'node:path';
+import { access } from 'node:fs/promises';
 import { setTimeout as sleep } from 'node:timers/promises';
 import type { PreTrainedModel, PreTrainedTokenizer } from '@huggingface/transformers';
 import type { FaultInjector } from './faults.js';
 import { Semaphore } from './semaphore.js';
 import type { BatchOutput, InferenceInput, ModelResult } from './stubModel.js';
 
-/** Quantized, binary SST-2 classifier. Measure tokens using the attention
+/** Binary SST-2 classifier. Measure tokens using the attention
  * mask of the exact input sent to ONNX, excluding padding. */
 export class RealModel {
   private device: Semaphore;
@@ -16,6 +19,7 @@ export class RealModel {
     private revision: string,
     limit: number,
     private threads = 0,
+    private executionDevice: 'cpu' | 'cuda' = 'cpu',
   ) {
     this.device = new Semaphore(1, limit);
   }
@@ -24,14 +28,24 @@ export class RealModel {
   }
 
   async init() {
-    const { AutoTokenizer, AutoModelForSequenceClassification, env } =
-      await import('@huggingface/transformers');
+    if (this.executionDevice === 'cuda') {
+      // The CPU-only package also advertises CUDA as supported. Verify the actual provider file.
+      const runtime = dirname(createRequire(import.meta.url).resolve('onnxruntime-node'));
+      const lib = join(runtime, '../bin/napi-v3/linux/x64/libonnxruntime_providers_cuda.so');
+      await access(lib).catch(() => {
+        throw new Error('ONNX_DEVICE=cuda requires the Linux x64 CUDA provider. Use the CUDA image.');
+      });
+    }
+    const { AutoTokenizer, AutoModelForSequenceClassification, env } = await import(
+      '@huggingface/transformers'
+    );
     if (process.env.TRANSFORMERS_CACHE_DIR) env.cacheDir = process.env.TRANSFORMERS_CACHE_DIR;
     const options = { revision: this.revision };
     this.tokenizer = await AutoTokenizer.from_pretrained(this.name, options);
     this.model = await AutoModelForSequenceClassification.from_pretrained(this.name, {
       ...options,
-      dtype: 'q8',
+      device: this.executionDevice,
+      dtype: this.executionDevice === 'cuda' ? 'fp32' : 'q8',
       // Co-located replicas must not each allocate a full host-sized thread pool.
       session_options: this.threads ? { intraOpNumThreads: this.threads, interOpNumThreads: 1 } : {},
     });

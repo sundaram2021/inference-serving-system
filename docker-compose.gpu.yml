@@ -1,0 +1,53 @@
+# Overlay for docker-compose.yml. The classifier stays on CPU, chat gets one NVIDIA GPU.
+services:
+  model-backend:
+    environment:
+      MODEL_MODE: real
+  gateway:
+    environment:
+      MODEL_MODE: real
+      TENANTS_JSON: ${TENANTS_JSON:?Set TENANTS_JSON for gateway authentication}
+      LLM_URL: http://engine:8000
+      LLM_MODEL: qwen
+      LLM_API_KEY: ${LLM_API_KEY:?Set a separate engine key}
+    depends_on:
+      engine:
+        condition: service_healthy
+  engine:
+    image: vllm/vllm-openai:v0.36.0
+    command:
+      - Qwen/Qwen2.5-1.5B-Instruct
+      - --revision
+      - 989aa7980e4cf806f80c7fef2b1adb7bc71aa306
+      - --served-model-name
+      - qwen
+      - --max-model-len
+      - "4096"
+      - --max-num-seqs
+      - "32"
+      - --gpu-memory-utilization
+      - "0.85"
+    environment:
+      VLLM_API_KEY: ${LLM_API_KEY:?Set a separate engine key}
+      VLLM_NO_USAGE_STATS: "1"
+    shm_size: 2gb
+    volumes:
+      - inference-weights:/root/.cache/huggingface
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health',timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 90
+      start_period: 1m
+    restart: unless-stopped
+    stop_grace_period: 150s
+
+volumes:
+  inference-weights:

@@ -1,0 +1,208 @@
+{{- if not (has .Values.classifier.device (list "cpu" "cuda")) }}
+{{- fail "classifier.device must be cpu or cuda" }}
+{{- end }}
+{{- if and .Values.chat.enabled (not (regexMatch "^[a-f0-9]{40}$" .Values.chat.revision)) }}
+{{- fail "pin chat.revision to a 40-character commit" }}
+{{- end }}
+{{- range $kind := list "gateway" "classifier" "chat" }}
+{{- if or (ne $kind "chat") $.Values.chat.enabled }}
+{{- $cfg := index $.Values $kind }}
+{{- $name := printf "%s-%s" $.Release.Name $kind }}
+{{- $gateway := eq $kind "gateway" }}
+{{- $chat := eq $kind "chat" }}
+{{- $gpu := or $chat (and (eq $kind "classifier") (eq $.Values.classifier.device "cuda")) }}
+{{- $port := index (dict "gateway" 8080 "classifier" 8081 "chat" 8000) $kind }}
+{{- $ready := ternary "/health" "/readyz" $chat }}
+{{- $live := ternary "/health" "/healthz" $chat }}
+{{- if or (lt (int $cfg.min) 2) (lt (int $cfg.max) (int $cfg.min)) }}
+{{- fail "each workload requires 2 <= min <= max" }}
+{{- end }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}
+  labels: &labels
+    app.kubernetes.io/instance: {{ $.Release.Name }}
+    app.kubernetes.io/component: {{ $kind }}
+spec:
+  selector: *labels
+  ports:
+    - {name: http, port: {{ $port }}, targetPort: http}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}
+spec:
+  # The autoscaler owns replicas. Helm upgrades must not reset it to the floor.
+  progressDeadlineSeconds: 1800
+  revisionHistoryLimit: 3
+  strategy:
+    rollingUpdate:
+      maxSurge: {{ ternary 0 1 $gpu }}
+      maxUnavailable: {{ ternary 1 0 $gpu }}
+  selector:
+    matchLabels: &labels
+      app.kubernetes.io/instance: {{ $.Release.Name }}
+      app.kubernetes.io/component: {{ $kind }}
+  template:
+    metadata:
+      labels: *labels
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: 150
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: {{ ternary 2000 1000 $chat }}
+        fsGroup: {{ ternary 2000 1000 $chat }}
+        seccompProfile: {type: RuntimeDefault}
+      topologySpreadConstraints:
+        - maxSkew: 1
+          minDomains: {{ $.Values.minDomains }}
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: DoNotSchedule
+          nodeTaintsPolicy: Honor
+          labelSelector: {matchLabels: *labels}
+      {{- if $gpu }}
+      nodeSelector:
+        kubernetes.io/arch: amd64
+        {{- with $.Values.gpuNodeSelector }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      tolerations: {{ toYaml $.Values.gpuTolerations | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: {{ $kind }}
+          image: {{ required (printf "set %s.image" $kind) $cfg.image | quote }}
+          imagePullPolicy: IfNotPresent
+          ports:
+            - {name: http, containerPort: {{ $port }}}
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities: {drop: ["ALL"]}
+            readOnlyRootFilesystem: true
+          resources:
+            requests:
+              {{- toYaml $cfg.resources.requests | nindent 14 }}
+              {{- if $gpu }}
+              nvidia.com/gpu: 1
+              {{- end }}
+            limits:
+              {{- toYaml $cfg.resources.limits | nindent 14 }}
+              {{- if $gpu }}
+              nvidia.com/gpu: 1
+              {{- end }}
+          startupProbe:
+            httpGet: {path: {{ $live }}, port: http}
+            periodSeconds: 5
+            timeoutSeconds: 3
+            failureThreshold: 300
+          readinessProbe:
+            httpGet: {path: {{ $ready }}, port: http}
+            periodSeconds: 5
+            timeoutSeconds: 4
+            failureThreshold: 2
+          livenessProbe:
+            httpGet: {path: {{ $live }}, port: http}
+            periodSeconds: 15
+            timeoutSeconds: 5
+            failureThreshold: 4
+          lifecycle:
+            preStop:
+              exec: {command: ["sleep", "8"]}
+          {{- if $chat }}
+          args:
+            - {{ $cfg.model | quote }}
+            - --revision
+            - {{ $cfg.revision | quote }}
+            - --served-model-name
+            - {{ $cfg.alias | quote }}
+            - --max-model-len
+            - "4096"
+            - --max-num-seqs
+            - "32"
+            - --gpu-memory-utilization
+            - "0.85"
+          env:
+            - {name: HOME, value: /home/vllm}
+            - {name: VLLM_NO_USAGE_STATS, value: "1"}
+            - name: VLLM_API_KEY
+              valueFrom:
+                secretKeyRef: {name: {{ $.Values.existingSecret }}, key: LLM_API_KEY}
+          {{- else }}
+          env:
+            - {name: MODEL_MODE, value: real}
+            - {name: LOG_LEVEL, value: warn}
+            {{- if $gateway }}
+            - {name: MODEL_BACKEND_URL, value: "http://{{ $.Release.Name }}-classifier:8081"}
+            - {name: MODEL_SERVICE_BALANCING, value: "true"}
+            - {name: REDIS_PREFIX, value: "{{ $.Release.Name }}-{{ $.Values.classifier.device }}"}
+            - name: REDIS_URL
+              valueFrom:
+                secretKeyRef: {name: {{ $.Values.existingSecret }}, key: REDIS_URL}
+            - name: TENANTS_JSON
+              valueFrom:
+                secretKeyRef: {name: {{ $.Values.existingSecret }}, key: TENANTS_JSON}
+            {{- if $.Values.chat.enabled }}
+            - {name: LLM_URL, value: "http://{{ $.Release.Name }}-chat:8000"}
+            - {name: LLM_MODEL, value: {{ $.Values.chat.alias | quote }}}
+            - name: LLM_API_KEY
+              valueFrom:
+                secretKeyRef: {name: {{ $.Values.existingSecret }}, key: LLM_API_KEY}
+            {{- end }}
+            {{- else }}
+            - {name: ONNX_DEVICE, value: {{ $cfg.device }}}
+            - {name: ONNX_THREADS, value: "2"}
+            - {name: BACKEND_MAX_QUEUE, value: "8"}
+            {{- end }}
+          {{- end }}
+          volumeMounts:
+            - {name: tmp, mountPath: /tmp}
+            {{- if $chat }}
+            - {name: weights, mountPath: /home/vllm}
+            - {name: shm, mountPath: /dev/shm}
+            {{- end }}
+      volumes:
+        - name: tmp
+          emptyDir: {sizeLimit: 4Gi}
+        {{- if $chat }}
+        - name: weights
+          emptyDir: {sizeLimit: 16Gi}
+        - name: shm
+          emptyDir: {medium: Memory, sizeLimit: 2Gi}
+        {{- end }}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ $name }}
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/instance: {{ $.Release.Name }}
+      app.kubernetes.io/component: {{ $kind }}
+{{- if not $gateway }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $name }}
+spec:
+  policyTypes: [Ingress]
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/instance: {{ $.Release.Name }}
+      app.kubernetes.io/component: {{ $kind }}
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/instance: {{ $.Release.Name }}
+              app.kubernetes.io/component: gateway
+      ports: [{protocol: TCP, port: {{ $port }}}]
+{{- end }}
+{{- end }}
+{{- end }}

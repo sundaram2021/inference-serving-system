@@ -53,3 +53,16 @@ demo:
 
 clean:
 	rm -rf services/gateway/dist services/model-backend/dist
+
+.PHONY: soak soak-local test-chart test-kind
+soak: build
+	node loadtest/soak.mjs
+
+soak-local: build
+	bash ops/soak-local.sh
+
+test-chart:
+	bash ops/check-chart.sh
+
+test-kind:
+	bash ops/verify-kind.sh

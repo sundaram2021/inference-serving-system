@@ -1,0 +1,22 @@
+# syntax=docker/dockerfile:1
+FROM node:24-bookworm-slim AS build
+WORKDIR /app
+ENV ONNXRUNTIME_NODE_INSTALL_CUDA=v12
+COPY package.json package-lock.json ./
+RUN npm ci --no-audit --no-fund && \
+    test -s node_modules/onnxruntime-node/bin/napi-v3/linux/x64/libonnxruntime_providers_cuda.so
+COPY tsconfig.json ./
+COPY src ./src
+RUN npm run build && npm prune --omit=dev
+
+FROM nvidia/cuda:12.8.1-cudnn-runtime-ubuntu24.04
+WORKDIR /app
+ENV NODE_ENV=production MODEL_MODE=real ONNX_DEVICE=cuda TRANSFORMERS_CACHE_DIR=/tmp/hf-cache
+COPY --from=build /usr/local/bin/node /usr/local/bin/node
+COPY --from=build /app/node_modules ./node_modules
+COPY --from=build /app/dist ./dist
+COPY package.json ./
+RUN node --version && test -s node_modules/onnxruntime-node/bin/napi-v3/linux/x64/libonnxruntime_providers_cuda.so
+USER 1000:1000
+EXPOSE 8081
+CMD ["node", "dist/index.js"]

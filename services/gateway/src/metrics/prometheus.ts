@@ -76,6 +76,17 @@ export function prometheus({ metrics: m, deployments, route, quotas, store, embe
       { status: String(status) },
     );
   }
+  metric('chat_in_flight', 'Chat requests occupying a gateway slot.', 'gauge', m.chatActive);
+  histogram('chat_duration_seconds', 'Chat slot occupancy including admission and streaming.', m.chatLatency);
+  for (const [outcome, counter] of Object.entries({
+    succeeded: m.chatSuccess,
+    failed: m.chatFailed,
+    cancelled: m.chatCancelled,
+    overloaded: m.chatOverload,
+  }))
+    metric('chat_events_total', 'Chat completions and operational errors.', 'counter', counter.value, {
+      outcome,
+    });
   metric('in_flight', 'Active requests to the gateway.', 'gauge', m.inFlight);
   metric('coalesced_total', 'Subscribers joining existing work.', 'counter', m.coalesced.value);
   metric(

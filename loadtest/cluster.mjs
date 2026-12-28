@@ -76,7 +76,7 @@ export class ClusterFixture {
     const env = { ...process.env };
     for (const key of Object.keys(env)) {
       if (
-        /^(MODEL_|BATCH_|ADMIN_|EXPOSE_|CACHE_|BREAKER_|REAL_|REDIS_|ROLLOUT_|TENANTS_|REQUEST_|MAX_REPLICA_|BACKEND_|FAULT_|MAX_BATCH_|MAX_TEXT_)/.test(
+        /^(LLM_|ONNX_|MODEL_|BATCH_|ADMIN_|EXPOSE_|CACHE_|BREAKER_|REAL_|REDIS_|ROLLOUT_|TENANTS_|REQUEST_|MAX_REPLICA_|BACKEND_|FAULT_|MAX_BATCH_|MAX_TEXT_)/.test(
           key,
         )
       )

@@ -41,6 +41,7 @@ export interface BackendConfig {
   };
   real: {
     modelId: string;
+    device: 'cpu' | 'cuda';
     threads: number;
   };
   maxBatchSize: number;
@@ -65,6 +66,7 @@ export function loadConfig(): BackendConfig {
     },
     real: {
       modelId,
+      device: enumEnv('ONNX_DEVICE', ['cpu', 'cuda'] as const, 'cpu'),
       threads: intEnv('ONNX_THREADS', 0, 0, 256),
     },
     maxBatchSize: intEnv('MAX_BATCH_SIZE', 256, 1, 4096),

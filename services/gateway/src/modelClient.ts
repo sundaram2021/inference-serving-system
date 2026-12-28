@@ -17,7 +17,11 @@ export class ModelClient {
       res = await fetch(`${o.baseUrl}/infer`, {
         method: 'POST',
         redirect: 'error',
-        headers: { 'content-type': 'application/json' },
+        headers: {
+          'content-type': 'application/json',
+          // Avoid pinning long-lived connections to old pods after Service scale-out.
+          ...(process.env.MODEL_SERVICE_BALANCING === 'true' ? { connection: 'close' } : {}),
+        },
         body: JSON.stringify({ batch_id: batchId, inputs }),
         signal: signal
           ? AbortSignal.any([signal, AbortSignal.timeout(o.timeoutMs)])

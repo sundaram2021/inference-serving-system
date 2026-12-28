@@ -1,0 +1,39 @@
+# Provide registry paths with immutable tags or digests at install time.
+existingSecret: inference-credentials
+minDomains: 2
+gateway:
+  image: ""
+  min: 2
+  max: 12
+  cpuTarget: 65
+  resources:
+    requests: {cpu: 500m, memory: 512Mi}
+    limits: {cpu: "2", memory: 2Gi}
+classifier:
+  image: ""
+  device: cpu
+  min: 2
+  max: 16
+  cpuTarget: 70
+  batchesPerGPU: 1
+  resources:
+    requests: {cpu: "2", memory: 768Mi}
+    limits: {cpu: "2", memory: 3Gi}
+chat:
+  enabled: false
+  image: vllm/vllm-openai:v0.36.0
+  model: Qwen/Qwen2.5-1.5B-Instruct
+  revision: 989aa7980e4cf806f80c7fef2b1adb7bc71aa306
+  alias: qwen
+  requestsPerGPU: 8
+  min: 2
+  max: 8
+  resources:
+    requests: {cpu: "2", memory: 8Gi}
+    limits: {cpu: "6", memory: 16Gi}
+# GPU deployments require KEDA, Prometheus Operator and this in-cluster Prometheus endpoint.
+prometheusAddress: ""
+serviceMonitorLabels: {}
+gpuNodeSelector: {}
+gpuTolerations:
+  - {key: nvidia.com/gpu, operator: Exists, effect: NoSchedule}

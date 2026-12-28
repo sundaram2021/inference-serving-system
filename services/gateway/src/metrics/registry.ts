@@ -191,6 +191,12 @@ export class RateWindow {
 export class GatewayMetrics {
   readonly startedAt = Date.now();
   inFlight = 0;
+  chatActive = 0;
+  readonly chatSuccess = new Counter();
+  readonly chatFailed = new Counter();
+  readonly chatCancelled = new Counter();
+  readonly chatOverload = new Counter();
+  readonly chatLatency = new LatencyTracker();
 
   readonly coalesced = new Counter();
   readonly deadlineExceeded = new Counter();
@@ -227,6 +233,11 @@ export class GatewayMetrics {
   readonly backendFailures = new Counter();
 
   resetAll(): void {
+    this.chatSuccess.reset();
+    this.chatFailed.reset();
+    this.chatCancelled.reset();
+    this.chatOverload.reset();
+    this.chatLatency.reset();
     this.coalesced.reset();
     this.deadlineExceeded.reset();
     this.cancelled.reset();

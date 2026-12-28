@@ -32,10 +32,18 @@ export async function buildBackend(overrides: Partial<BackendConfig> = {}): Prom
 
   let model: StubModel | RealModel;
   if (cfg.mode === 'real') {
-    const real = new RealModel(cfg.real.modelId, faults, cfg.revision, cfg.maxQueue, cfg.real.threads);
+    const real = new RealModel(
+      cfg.real.modelId,
+      faults,
+      cfg.revision,
+      cfg.maxQueue,
+      cfg.real.threads,
+      cfg.real.device,
+    );
     log.info({ model: cfg.real.modelId }, 'model.loading');
     await real.init();
-    log.info({ model: cfg.real.modelId }, 'model.ready');
+    if (cfg.real.device === 'cuda') await real.inferBatch([{ id: 'warmup', text: 'A wonderful movie.' }]);
+    log.info({ model: cfg.real.modelId, device: cfg.real.device }, 'model.ready');
     model = real;
   } else {
     model = new StubModel(cfg.stub, faults, Math.random, cfg.maxQueue);
@@ -138,6 +146,7 @@ export async function buildBackend(overrides: Partial<BackendConfig> = {}): Prom
   app.get('/healthz', async () => ({
     status: 'ok',
     model: model.name,
+    device: cfg.mode === 'real' ? cfg.real.device : undefined,
     mode: cfg.mode,
     revision: cfg.mode === 'real' ? cfg.revision : undefined,
     queue_depth: model.queueDepth,
