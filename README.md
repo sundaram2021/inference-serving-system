@@ -160,7 +160,20 @@ All **24,576** short reviews returned the expected label. At 256 clients, 35 too
 
 [Raw GPU results](loadtest/results/hugging-face-gpu.json) · [Reproduce the GPU tests](docs/performance.md#hugging-face-gpu-benchmarks)
 
-### Mixed inference under sustained load
+### Two-hour CPU test on GitHub Actions
+
+**All 5,219,123 responses passed the workload checks, but only 7.34% of classifications finished within 250 ms.** At 256 classifier clients, the service sustained 717 predictions per second and missed its latency target. Chat met its five-second target for 99.65% of replies.
+
+| Route | Clients | Passed | Failed | Passed/s | Full response p95 | Late responses |
+|---|---:|---:|---:|---:|---:|---:|
+| Classification | 256 | 5,162,755 | 0 | 717.00 | 463 ms | 4,783,639 over 250 ms |
+| Chat | 12 | 56,368 | 0 | 7.83 | 3,146 ms | 196 over 5 s |
+
+The [December 28, 2026 run (UTC)](https://github.com/sundaram2021/inference-serving-system/actions/runs/52370053775) measured **7,200.489 seconds** after warmup on one Intel Xeon 6975P-C runner with four logical CPUs. The client, two gateways, two DistilBERT workers, Redis and Qwen via llama.cpp shared the runner. Classifier caching was off. Chat used a repeated prompt with a four-token output cap and included 28,186 streamed replies.
+
+[Raw report and minute-by-minute counts](loadtest/results/mixed-cpu-two-hours.json) · [Test method](docs/performance.md#mixed-load-test)
+
+### Local CPU comparison
 
 **With 64 classifier clients, 95% of predictions finished within 225 ms.** This was the highest throughput that met the 250 ms p95 target on the test host. Doubling to 128 increased throughput from 494 to 670 predictions per second and pushed p95 to 292 ms.
 
@@ -176,8 +189,6 @@ Each row includes 12 concurrent chat clients alternating streaming and JSON, wit
 The load generator, two gateways, two DistilBERT workers, Redis and Qwen2.5-0.5B via llama.cpp shared a nine-vCPU Intel Xeon Platinum 8573C host. Classifier caching was disabled. Other checks overlapped part of the 30-minute sample. The [test method](docs/performance.md#mixed-load-test) explains the workload and response checks.
 
 **Longer replies.** A [separate two-minute run](loadtest/results/mixed-cpu-writing.json) used varied prompts with a 64-token cap, four chat clients and 32 classifier clients. All 56 chat requests completed, but every reply exceeded the five-second target. Median latency was 7.07 s, p95 was 26.42 s and throughput was 0.47 replies/s.
-
-[Two-hour CPU benchmark on GitHub Actions](https://github.com/sundaram2021/inference-serving-system/actions/runs/52370053775) · [Reproduce locally](docs/performance.md#mixed-load-test)
 
 ### Scaling and hardware checks
 
