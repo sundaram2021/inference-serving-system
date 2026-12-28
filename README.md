@@ -1,15 +1,17 @@
 <h1 align="center">Inference Serving System</h1>
 
 <p align="center">
-  A CPU inference gateway for sentiment analysis with DistilBERT, adaptive batching and replica failover.
+  Serve DistilBERT predictions and streaming LLM chat from one TypeScript gateway. Run on CPU or NVIDIA GPUs and scale across Kubernetes workers.
 </p>
 
 <p align="center">
   <a href="https://github.com/sundaram2021/inference-serving-system/actions/workflows/verify.yml"><img src="https://github.com/sundaram2021/inference-serving-system/actions/workflows/verify.yml/badge.svg?branch=main" alt="Verify inference on main"></a>
+  <a href="https://github.com/sundaram2021/inference-serving-system/actions/workflows/scaling.yml"><img src="https://github.com/sundaram2021/inference-serving-system/actions/workflows/scaling.yml/badge.svg?branch=main" alt="Verify serving and scaling"></a>
 </p>
 
 <p align="center">
   <a href="#quickstart">Quickstart</a> ·
+  <a href="docs/deployment.md">GPU and Kubernetes</a> ·
   <a href="#http-api">HTTP API</a> ·
   <a href="#architecture">Architecture</a> ·
   <a href="#benchmarks">Benchmarks</a> ·
@@ -47,6 +49,15 @@ Open **[127.0.0.1:4173](http://127.0.0.1:4173)**. The lab starts two real model 
 
 Use **Export run** to save your measurements. Press **Ctrl+C** in the terminal to stop the lab.
 
+### Choose a serving profile
+
+| Goal | What runs | Start here |
+|---|---|---|
+| Classify reviews | One gateway and a CPU classifier | [HTTP quickstart](#http-api) |
+| Try CPU chat and classification under load | Two gateways, two DistilBERT workers, Redis and Qwen via llama.cpp | [Local benchmark](docs/performance.md#mixed-load-test) |
+| Stream chat with an NVIDIA GPU | CPU classifier and Qwen via vLLM | [GPU Compose](docs/deployment.md#run-chat) |
+| Scale across machines | Independent gateway, classifier and optional GPU chat pools | [Kubernetes deployment](docs/deployment.md#install-across-machines) |
+
 ## HTTP API
 
 Start the standalone API with Docker Compose v2 from the repository root. The command below downloads and runs DistilBERT. Omit `MODEL_MODE=real` to use the latency simulator.
@@ -82,6 +93,18 @@ Run `docker compose down` before starting the distributed stack on the same port
 
 [Run without Docker](docs/operations.md#without-docker) · [Headers, limits and errors](docs/operations.md#api-and-operating-limits) · [Troubleshooting](docs/operations.md#troubleshooting)
 
+### Stream a chat reply
+
+After [configuring the engine and tenant credentials](docs/deployment.md#run-chat), send a text-only chat request. The example uses the `qwen` alias. Set `stream` to false for a single JSON response.
+
+```sh
+curl -fsSN http://127.0.0.1:8080/v1/chat/completions \
+  -H "Authorization: Bearer $TENANT_KEY" -H 'Content-Type: application/json' \
+  -d '{"model":"qwen","messages":[{"role":"user","content":"What is batching?"}],"max_tokens":64,"stream":true}'
+```
+
+Chat requires authentication and has its own timeout, output cap and concurrency limit. It shares tenant quotas with classification. The gateway cancels generation when a client disconnects and never caches or retries a partial stream.
+
 ## Architecture
 
 The **TypeScript** gateway uses **Fastify** for HTTP and sends batches to **ONNX Runtime** workers. In the [distributed stack](docs/operations.md#run-the-cluster), two gateways share cached predictions, tenant quotas and rollout settings through **Redis**. Each gateway manages its own queues and circuit breakers.
@@ -99,6 +122,9 @@ flowchart TD
   Stable --> East[DistilBERT east]
   Stable --> West[DistilBERT west]
   Canary --> Candidate[Candidate model]
+  A --> Chat[Chat service]
+  B --> Chat
+  Chat --> Engine[vLLM or llama.cpp]
 ```
 
 1. **[Route](services/gateway/src/distributed/rollout.ts)** each request to a model version. The tenant and `X-Routing-Key` determine which requests reach the canary.
@@ -108,11 +134,40 @@ flowchart TD
 
 **Why exact matches?** Changing “satisfied” to “not satisfied” flipped the prediction even though MiniLM measured 92.6% similarity. [Shadow mode](docs/performance.md#why-semantic-matches-run-in-shadow-mode) measures those disagreements while serving a fresh prediction for each new text.
 
-The example cluster runs on one host with a single Redis instance and one canary replica. Failover covers the two stable workers. Review the [deployment boundaries](docs/operations.md#deployment-boundaries) before exposing the API.
+The diagram combines the optional chat route with the registry layout. The distributed Compose example runs on one host with a single Redis instance and one canary replica. Failover covers the two stable workers. Review the [deployment boundaries](docs/operations.md#deployment-boundaries) before exposing the API.
 
 [Deploy a canary and roll back](docs/operations.md#canary-promote-and-roll-back) · [Configure replicas](docs/operations.md#configure-your-own-replicas) · [Monitor with Prometheus and Grafana](docs/operations.md#health-and-monitoring)
 
+### Autoscaling
+
+The [Helm chart](ops/chart) spreads each workload across at least two eligible nodes. CPU pools scale on utilization. GPU pools scale on in-flight work through KEDA and Prometheus. A configured node autoscaler provides extra machines when pods cannot fit. The chart requires an external Redis endpoint. A separate [Karpenter example](ops/karpenter.example.yaml) shows how to set limits for CPU and GPU capacity on AWS.
+
 ## Benchmarks
+
+### Mixed inference under sustained load
+
+**With 64 classifier clients, 95% of predictions finished within 225 ms.** This was the highest throughput that met the 250 ms p95 target on the test host. Doubling to 128 increased throughput from 494 to 670 predictions per second and pushed p95 to 292 ms.
+
+| Classifier clients | Classifications/s | Classifier p95 | Within 250 ms | Chat replies/s | Chat p95 | Failed checks |
+|---|---:|---:|---:|---:|---:|---:|
+| [32](loadtest/results/mixed-cpu-32.json) | 409.0 | 133 ms | 98.9% | 18.9 | 1,075 ms | 0 |
+| [64](loadtest/results/mixed-cpu-64.json) | 493.9 | 225 ms | 96.4% | 15.8 | 1,045 ms | 0 |
+| [128](loadtest/results/mixed-cpu-128.json) | 669.7 | 292 ms | 87.1% | 12.8 | 1,091 ms | 0 |
+| [256 · checkpoint](loadtest/results/mixed-cpu-30m-checkpoint.json) | 571.6 | 728 ms | 1.7% | 16.2 | 1,216 ms | 0 |
+
+Each row includes 12 concurrent chat clients alternating streaming and JSON, with a repeated prompt capped at four output tokens. The first three rows are separate 90-second runs. The last row is the 30-minute checkpoint from an interrupted two-hour run. In that checkpoint, all **1,058,023 recorded responses** passed the workload checks, including 14,591 chat streams. Only 1.7% of classifications met the latency target at that load.
+
+The load generator, two gateways, two DistilBERT workers, Redis and Qwen2.5-0.5B via llama.cpp shared a nine-vCPU Intel Xeon Platinum 8573C host. Classifier caching was disabled. Other checks overlapped part of the 30-minute sample. The [test method](docs/performance.md#mixed-load-test) explains the workload and response checks.
+
+**Longer replies.** A [separate two-minute run](loadtest/results/mixed-cpu-writing.json) used varied prompts with a 64-token cap, four chat clients and 32 classifier clients. All 56 chat requests completed, but every reply exceeded the five-second target. Median latency was 7.07 s, p95 was 26.42 s and throughput was 0.47 replies/s.
+
+[Two-hour CPU benchmark on GitHub Actions](https://github.com/sundaram2021/inference-serving-system/actions/runs/52370053775) · [Reproduce locally](docs/performance.md#mixed-load-test)
+
+### Scaling and hardware checks
+
+[GitHub Actions](https://github.com/sundaram2021/inference-serving-system/actions/runs/52366557308) verified **2 → 4 → 2** ready classifier pods across two kind workers on one host. The load generator validated at least 19,600 predictions. CI also built the CUDA image, loaded its native bindings and checked the vLLM image manifest. GPU inference, GPU autoscaling and provisioning physical or cloud machines remain untested.
+
+### Classifier batching
 
 With one client, immediate dispatch was fastest. With 32 concurrent clients, adaptive batching served **2.5× as many requests per second** as immediate dispatch on the same CPU.
 
@@ -146,5 +201,8 @@ Run the [checks](docs/performance.md#verify-and-benchmark) that cover your chang
 | Routing, failover or quotas | `make test-distributed` | Redis 7 (`redis-server`) |
 | Metrics or dashboards | `make test-monitoring` | Redis, Prometheus and `promtool` |
 | Inference Lab | `make test-showcase` | Same as the quickstart |
+| Real CPU chat | `SOAK_SECONDS=30 INFER_CLIENTS=16 CHAT_CLIENTS=2 make soak-local` | Linux x64, Redis 7 and curl |
+| Deployment profiles | `make test-chart` | Helm and PyYAML, optionally kubeconform |
+| Kubernetes scaling | `make test-kind` | Docker, kind, kubectl, Helm and OpenSSL |
 
 For performance changes, include the hardware, concurrency, cache settings and before-and-after measurements. [CI](.github/workflows/verify.yml) runs the test suites and checks the distributed Docker Compose stack on pull requests and pushes to `main`.

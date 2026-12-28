@@ -77,6 +77,8 @@ All 320 requests in the published mixed run met its target. Additional mixed rep
 
 ## Mixed load test
 
+Run the [Two-hour mixed CPU benchmark](https://github.com/sundaram2021/inference-serving-system/actions/workflows/soak.yml) from the Actions tab for 256 classifier clients and 12 chat clients on a fresh Ubuntu runner. The workflow uploads the raw JSON as `mixed-cpu-report` and prints timings and failure counts in the job summary. It has read-only repository permissions. Pushing application changes does not trigger the two-hour job.
+
 Run `make install` once. On Linux x64 with Node 24, Make, Redis 7, curl and sha256sum, the local runner downloads a pinned llama.cpp release and Qwen GGUF with checksum verification. The default run lasts two hours. Use a clean host and allow several gigabytes for the models and runtime.
 
 ```sh

@@ -1,0 +1,77 @@
+{
+  "startedAt": "2026-12-28T19:39:42.957Z",
+  "node": "v24.24.0",
+  "driverCPU": "INTEL(R) XEON(R) PLATINUM 8573C",
+  "logicalCPUs": 9,
+  "topology": {
+    "gateways": 2,
+    "classifiers": 2,
+    "onnxThreads": 2,
+    "cache": false,
+    "redis": 1,
+    "llama": {
+      "threads": 2,
+      "slots": 4,
+      "context": 4096,
+      "gpuLayers": 0
+    }
+  },
+  "model": "qwen",
+  "chatScenario": "write",
+  "maxOutputTokens": 64,
+  "seconds": 120,
+  "clients": {
+    "infer": 32,
+    "chat": 4
+  },
+  "complete": true,
+  "checkpoints": [
+    {
+      "seconds": 60,
+      "inferOK": 25934,
+      "chatOK": 32,
+      "servicesRssMiB": 1711
+    },
+    {
+      "seconds": 120,
+      "inferOK": 48039,
+      "chatOK": 52,
+      "servicesRssMiB": 1789
+    },
+    {
+      "seconds": 120,
+      "inferOK": 48070,
+      "chatOK": 56,
+      "servicesRssMiB": 1789
+    }
+  ],
+  "elapsedSeconds": 120.473,
+  "infer": {
+    "attempted": 48070,
+    "outcomes": {
+      "ok": 48070
+    },
+    "targetMs": 250,
+    "successfulButLate": 988,
+    "streamOK": 0,
+    "okPerSecond": 399.012,
+    "p50ms": 69,
+    "p95ms": 163,
+    "p99ms": 320,
+    "maxMs": 728
+  },
+  "chat": {
+    "attempted": 56,
+    "outcomes": {
+      "ok": 56
+    },
+    "targetMs": 5000,
+    "successfulButLate": 56,
+    "streamOK": 28,
+    "okPerSecond": 0.465,
+    "p50ms": 7071,
+    "p95ms": 26420,
+    "p99ms": 26428,
+    "maxMs": 26428
+  }
+}

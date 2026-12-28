@@ -1,0 +1,237 @@
+{
+  "startedAt": "2026-12-28T19:03:16.276Z",
+  "node": "v24.24.0",
+  "driverCPU": "INTEL(R) XEON(R) PLATINUM 8573C",
+  "logicalCPUs": 9,
+  "topology": {
+    "gateways": 2,
+    "classifiers": 2,
+    "onnxThreads": 2,
+    "cache": false,
+    "redis": 1,
+    "llama": {
+      "threads": 2,
+      "slots": 4,
+      "context": 4096,
+      "gpuLayers": 0
+    }
+  },
+  "model": "qwen",
+  "seconds": 7200,
+  "clients": {
+    "infer": 256,
+    "chat": 12
+  },
+  "complete": false,
+  "checkpoints": [
+    {
+      "seconds": 60,
+      "inferOK": 37821,
+      "chatOK": 996,
+      "servicesRssMiB": 1770
+    },
+    {
+      "seconds": 120,
+      "inferOK": 70493,
+      "chatOK": 1969,
+      "servicesRssMiB": 1817
+    },
+    {
+      "seconds": 180,
+      "inferOK": 104734,
+      "chatOK": 3052,
+      "servicesRssMiB": 1890
+    },
+    {
+      "seconds": 240,
+      "inferOK": 148830,
+      "chatOK": 4160,
+      "servicesRssMiB": 1887
+    },
+    {
+      "seconds": 300,
+      "inferOK": 185438,
+      "chatOK": 5472,
+      "servicesRssMiB": 1889
+    },
+    {
+      "seconds": 360,
+      "inferOK": 226288,
+      "chatOK": 6592,
+      "servicesRssMiB": 1985
+    },
+    {
+      "seconds": 420,
+      "inferOK": 254515,
+      "chatOK": 7445,
+      "servicesRssMiB": 1867
+    },
+    {
+      "seconds": 480,
+      "inferOK": 285052,
+      "chatOK": 8572,
+      "servicesRssMiB": 1794
+    },
+    {
+      "seconds": 540,
+      "inferOK": 314493,
+      "chatOK": 9547,
+      "servicesRssMiB": 1822
+    },
+    {
+      "seconds": 600,
+      "inferOK": 362813,
+      "chatOK": 10691,
+      "servicesRssMiB": 1851
+    },
+    {
+      "seconds": 660,
+      "inferOK": 388317,
+      "chatOK": 11479,
+      "servicesRssMiB": 1877
+    },
+    {
+      "seconds": 720,
+      "inferOK": 412592,
+      "chatOK": 11907,
+      "servicesRssMiB": 1879
+    },
+    {
+      "seconds": 780,
+      "inferOK": 437423,
+      "chatOK": 12964,
+      "servicesRssMiB": 1882
+    },
+    {
+      "seconds": 840,
+      "inferOK": 461838,
+      "chatOK": 13802,
+      "servicesRssMiB": 1883
+    },
+    {
+      "seconds": 900,
+      "inferOK": 493614,
+      "chatOK": 14726,
+      "servicesRssMiB": 1933
+    },
+    {
+      "seconds": 960,
+      "inferOK": 527790,
+      "chatOK": 15570,
+      "servicesRssMiB": 1975
+    },
+    {
+      "seconds": 1020,
+      "inferOK": 565710,
+      "chatOK": 16494,
+      "servicesRssMiB": 1977
+    },
+    {
+      "seconds": 1080,
+      "inferOK": 603405,
+      "chatOK": 17380,
+      "servicesRssMiB": 1969
+    },
+    {
+      "seconds": 1140,
+      "inferOK": 636717,
+      "chatOK": 18223,
+      "servicesRssMiB": 1969
+    },
+    {
+      "seconds": 1200,
+      "inferOK": 669005,
+      "chatOK": 19175,
+      "servicesRssMiB": 1970
+    },
+    {
+      "seconds": 1260,
+      "inferOK": 701326,
+      "chatOK": 19950,
+      "servicesRssMiB": 1965
+    },
+    {
+      "seconds": 1320,
+      "inferOK": 737006,
+      "chatOK": 20842,
+      "servicesRssMiB": 1966
+    },
+    {
+      "seconds": 1380,
+      "inferOK": 773197,
+      "chatOK": 21728,
+      "servicesRssMiB": 1953
+    },
+    {
+      "seconds": 1440,
+      "inferOK": 811757,
+      "chatOK": 22731,
+      "servicesRssMiB": 1951
+    },
+    {
+      "seconds": 1500,
+      "inferOK": 850798,
+      "chatOK": 23903,
+      "servicesRssMiB": 1953
+    },
+    {
+      "seconds": 1560,
+      "inferOK": 886158,
+      "chatOK": 25050,
+      "servicesRssMiB": 1945
+    },
+    {
+      "seconds": 1620,
+      "inferOK": 922029,
+      "chatOK": 26192,
+      "servicesRssMiB": 1946
+    },
+    {
+      "seconds": 1680,
+      "inferOK": 957901,
+      "chatOK": 27392,
+      "servicesRssMiB": 1942
+    },
+    {
+      "seconds": 1740,
+      "inferOK": 991274,
+      "chatOK": 28345,
+      "servicesRssMiB": 1940
+    },
+    {
+      "seconds": 1800,
+      "inferOK": 1028843,
+      "chatOK": 29180,
+      "servicesRssMiB": 1930
+    }
+  ],
+  "elapsedSeconds": 1800.059,
+  "infer": {
+    "attempted": 1028843,
+    "outcomes": {
+      "ok": 1028843
+    },
+    "targetMs": 250,
+    "successfulButLate": 1010961,
+    "streamOK": 0,
+    "okPerSecond": 571.561,
+    "p50ms": 417,
+    "p95ms": 728,
+    "p99ms": 1065,
+    "maxMs": 2911
+  },
+  "chat": {
+    "attempted": 29180,
+    "outcomes": {
+      "ok": 29180
+    },
+    "targetMs": 5000,
+    "successfulButLate": 0,
+    "streamOK": 14591,
+    "okPerSecond": 16.211,
+    "p50ms": 674,
+    "p95ms": 1216,
+    "p99ms": 1976,
+    "maxMs": 3680
+  }
+}
