@@ -12,11 +12,30 @@ function setting(name, fallback, max) {
 }
 const seconds = setting('SOAK_SECONDS', 7200, 86400);
 const clients = { infer: setting('INFER_CLIENTS', 256, 4096), chat: setting('CHAT_CLIENTS', 12, 512) };
+const longChat = process.env.CHAT_SCENARIO === 'write';
+if (process.env.CHAT_SCENARIO && !['short', 'write'].includes(process.env.CHAT_SCENARIO))
+  throw new Error('CHAT_SCENARIO must be short or write');
 const output = process.env.SOAK_OUT ?? 'loadtest/results/run-soak.json';
 const fixture = new ClusterFixture();
 const external = process.env.SOAK_URL;
 const key = external ? process.env.SOAK_KEY : randomUUID();
 const model = process.env.SOAK_MODEL ?? 'qwen';
+const topics = ['batching', 'caching', 'request cancellation', 'load balancing', 'model rollouts'];
+function prompt(i) {
+  if (!longChat) return [{ role: 'user', content: 'Reply with YES.' }];
+  return [
+    { role: 'system', content: 'You are a software engineer explaining a system to a new colleague.' },
+    {
+      role: 'user',
+      content:
+        'For example ' +
+        i +
+        ', explain ' +
+        topics[i % topics.length] +
+        ' in an inference gateway in 100 words. Include an example and a trade-off.',
+    },
+  ];
+}
 const headers = { 'content-type': 'application/json', authorization: 'Bearer ' + key };
 const local = {
   gateways: 2,
@@ -150,8 +169,8 @@ async function send(url, kind, i, stream) {
       ? { text: 'I ' + (i % 2 ? 'love' : 'hate') + ' this film. Review ' + i }
       : {
           model,
-          messages: [{ role: 'user', content: 'Reply with YES.' }],
-          max_tokens: 4,
+          messages: prompt(i),
+          max_tokens: longChat ? 64 : 4,
           temperature: 0,
           stream,
         };
@@ -213,6 +232,8 @@ async function run(urls) {
     logicalCPUs: availableParallelism(),
     topology: external ? 'remote' : local,
     model,
+    chatScenario: longChat ? 'write' : 'short',
+    maxOutputTokens: longChat ? 64 : 4,
     seconds,
     clients,
     complete: false,

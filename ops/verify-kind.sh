@@ -9,6 +9,7 @@ cleanup() {
     kubectl get pods,hpa -o wide || true
     kubectl get events --sort-by=.lastTimestamp | tail -30 || true
     kubectl logs load --tail=20 || true
+    kubectl describe hpa bench-classifier || true
   fi
   kind delete cluster --name "$name"
   rm -rf "$tmp"
@@ -98,3 +99,16 @@ kubectl get pods -o wide
 sleep 10
 test "$(kubectl get pod load -o jsonpath='{.status.phase}')" = Running
 kubectl logs load | tail -5 | grep 'verified'
+kubectl delete pod load --wait
+# Exercise the real stabilization delay and bounded downscale rate.
+for i in {1..100}; do
+  replicas=$(kubectl get deployment bench-classifier -o jsonpath='{.spec.replicas}/{.status.readyReplicas}')
+  if [[ "$replicas" == 2/2 ]]; then
+    echo "Classifier returned to two ready replicas after load stopped."
+    kubectl get hpa
+    exit 0
+  fi
+  sleep 6
+done
+echo "Classifier failed to scale back to its minimum" >&2
+exit 1

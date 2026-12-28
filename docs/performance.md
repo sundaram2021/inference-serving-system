@@ -10,13 +10,16 @@ The real-model commands run their own services on ephemeral loopback ports. They
 
 | Command | Coverage |
 |---|---|
-| `make test` | 102 unit and integration tests with deterministic doubles and the stub |
+| `make test` | 112 service tests, including real HTTP transport, deterministic doubles and the stub |
 | `make test-real` | Eight HTTP tests using pinned DistilBERT and MiniLM, including cancellations, overload, stale fallback and recovery |
 | `make test-distributed` | Ten real-model scenarios using Redis 7 and independent processes, including hard process termination, timeout, recovery, canary, rollback and quota enforcement |
 | `make test-monitoring` | Scrape real CPU inference using local `redis-server`, `prometheus` and `promtool`, then evaluate the dashboard queries |
 | `make bench-failover` | Run the distributed suite and regenerate the incident chart and per-request data |
 | `make test-showcase` | Run the full local dashboard sequence and check the interactive classifier and access restrictions |
 | `make bench-real` | Three rounds of four scheduling policies at 1, 8 and 32 concurrent clients |
+| `make test-chart` | Render the CPU, CUDA, chat and combined Helm profiles. Validate their scaling and placement rules. |
+| `make test-kind` | Run a disposable two-worker Kubernetes cluster and exercise classifier scaling under HTTP traffic. |
+| `make soak-local` | Run DistilBERT and Qwen locally with two gateways, Redis and a mix of streaming and JSON replies. |
 | `make loadtest` | Batching, exact and shadow cache checks, forced failure and recovery, mixed-length bursts |
 | `MODEL_MODE=real make demo` | Isolated Compose demo with local admin controls and fault injection enabled |
 
@@ -71,3 +74,33 @@ The interactive dashboard runs a new 96-request workload for each policy with 16
 The failover chart orders requests by submission index. Each stage includes four waves of eight requests. During the slowdown, later waves are allowed to reach the healthy peer before the first delayed batch returns. The 250 ms line measures useful on-time work. It does not cancel late requests. Set `X-Request-Timeout-Ms` in the HTTP API for an enforced deadline.
 
 All 320 requests in the published mixed run met its target. Additional mixed replays on a shared CPU completed all requests but had widely varying tail latency. Report a fresh measurement from the target machine before sizing a deployment.
+
+## Mixed load test
+
+Run `make install` once. On Linux x64 with Node 24, Make, Redis 7, curl and sha256sum, the local runner downloads a pinned llama.cpp release and Qwen GGUF with checksum verification. The default run lasts two hours. Use a clean host and allow several gigabytes for the models and runtime.
+
+```sh
+SOAK_SECONDS=30 INFER_CLIENTS=16 CHAT_CLIENTS=2 make soak-local
+SOAK_OUT=loadtest/results/run-two-hours.json make soak-local
+for n in 32 64 128; do
+  INFER_CLIENTS=$n CHAT_CLIENTS=12 SOAK_SECONDS=90 SOAK_OUT="loadtest/results/run-$n.json" make soak-local
+done
+CHAT_SCENARIO=write INFER_CLIENTS=32 CHAT_CLIENTS=4 SOAK_SECONDS=120 \
+  SOAK_OUT=loadtest/results/run-writing.json make soak-local
+```
+
+Use `make soak` with `GGUF` and a compatible `llama-server` on PATH for a different local model. For an existing **dedicated staging** stack, set `SOAK_URL` to the gateway origin, `SOAK_KEY` to a test tenant's key and `SOAK_MODEL` to the served alias. Use an isolated test namespace, disable classifier caching on the test gateways, set quotas for the intended traffic and check available GPU capacity. Start small and increase traffic gradually. The remote runner sends authenticated requests without changing cluster state or clearing caches.
+
+```sh
+SOAK_URL=https://inference.staging.example SOAK_MODEL=qwen \
+  SOAK_SECONDS=60 INFER_CLIENTS=8 CHAT_CLIENTS=2 make soak
+```
+
+### What is measured
+
+- Each local run starts two real two-thread ONNX classifiers, two authenticated gateways, one Redis server and one llama.cpp server with four slots, two threads and GPU offload disabled. Classifier caching is off. A warmup verifies both endpoints on each gateway. Worker processes are separate and share a single machine with the client.
+- Each client issues the next request after the previous one finishes. This closed-loop test measures throughput at fixed concurrency. Offered traffic falls when the system slows. It does not establish an open-loop arrival-rate limit.
+- Classifier requests alternate love and hate with a numeric suffix. The client checks correlation IDs, expected labels and score bounds. This is a narrow correctness check.
+- Chat clients alternate JSON and SSE. The default prompt asks for YES with a four-token output cap. Reusable prefixes can favor the engine's prompt cache. The writing scenario varies an engineering prompt and allows 64 generated tokens. Success checks model identity and nonempty text, plus a finish reason and terminal event for streams. This measures transport and generation, without grading the quality of the answer.
+- The report tracks attempts, outcome counts, successful responses per second and end-to-end latency through the last response byte. Percentiles are nearest ranks over successful calls in rounded-up millisecond buckets. Throughput includes draining the last in-flight requests. Late responses count as successes with a separate counter. Targets of 250 ms for classification and five seconds for chat are measurement thresholds.
+- Reports default to `loadtest/results/run-soak.json` and update atomically every minute. Only `complete: true` means the run finished. Linux samples sum the service processes' resident memory, which includes shared mappings and excludes the driver. A failed response makes the command exit nonzero. Review latency and observed resource headroom before choosing production limits.

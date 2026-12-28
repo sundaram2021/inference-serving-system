@@ -33,3 +33,17 @@ groups:
         labels: {severity: warning}
         annotations:
           summary: "HTTP p95 exceeds the demo target of 250 ms"
+      - alert: ChatBackendErrors
+        expr: |
+          sum(rate(inference_chat_events_total{outcome="failed"}[2m]))
+          / sum(rate(inference_chat_events_total{outcome=~"succeeded|failed"}[2m])) > 0.05
+        for: 2m
+        labels: {severity: critical}
+        annotations:
+          summary: "More than 5% of completed chat attempts failed"
+      - alert: ChatCapacityExhausted
+        expr: sum(increase(inference_chat_events_total{outcome="overloaded"}[2m])) > 0
+        for: 2m
+        labels: {severity: warning}
+        annotations:
+          summary: "Check chat admission, engine queues and available GPUs"

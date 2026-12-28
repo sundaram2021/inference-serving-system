@@ -40,6 +40,23 @@ jobs:
           command -v kind || go install sigs.k8s.io/kind@v0.30.0
           export PATH="$(go env GOPATH)/bin:$PATH"
           make test-kind
+  cuda-image:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify the CUDA image and native bindings on a CPU runner
+        run: |
+          docker build -t inference-cuda:ci -f services/model-backend/Dockerfile.cuda services/model-backend
+          docker run --rm inference-cuda:ci node -e "
+            const ort = require('onnxruntime-node')
+            if (!ort.listSupportedBackends().some(b => b.name === 'cuda')) process.exit(1)
+            import('@huggingface/transformers').then(() => console.log('Bindings loaded'))
+          "
+          docker manifest inspect vllm/vllm-openai:v0.36.0 > /dev/null
+
   chat:
     runs-on: ubuntu-24.04
     timeout-minutes: 20

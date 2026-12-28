@@ -1,6 +1,6 @@
 # Operating the inference gateway
 
-[Overview](../README.md) · [Benchmarks](performance.md) · [Configuration](#configuration) · [Health and monitoring](#health-and-monitoring)
+[Overview](../README.md) · [GPU, chat and Kubernetes](deployment.md) · [Benchmarks](performance.md) · [Configuration](#configuration) · [Health and monitoring](#health-and-monitoring)
 
 Run commands from the repository root. Use Linux, macOS or WSL with Docker Compose v2, Bash, curl, jq and OpenSSL.
 
