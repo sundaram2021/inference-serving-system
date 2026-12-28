@@ -144,6 +144,22 @@ The [Helm chart](ops/chart) spreads each workload across at least two eligible n
 
 ## Benchmarks
 
+### GPU inference on Hugging Face
+
+**DistilBERT reached 2,692 predictions/s on a T4. Qwen delivered 9.41 replies/s on an L4.** These were separate short runs through one authenticated gateway per GPU, with caching off. The client and model shared the same host.
+
+| Model · GPU | Clients | Passed | Requests/s | Full response p95 | Within target |
+|---|---:|---:|---:|---:|---:|
+| DistilBERT · T4 | 32 | 4,096/4,096 | 1,370.60 | 36.9 ms | 100% |
+| DistilBERT · T4 | 128 | 8,192/8,192 | 2,545.46 | 62.8 ms | 100% |
+| DistilBERT · T4 | 256 | 12,288/12,288 | 2,692.40 | 103.7 ms | 99.72% |
+| Qwen2.5-1.5B · L4 | 4 | 64/64 | 2.48 | 1.70 s | 100% |
+| Qwen2.5-1.5B · L4 | 16 | 160/160 | 9.41 | 1.77 s | 100% |
+
+All **24,576** short reviews returned the expected label. At 256 clients, 35 took longer than 250 ms. All **224** chat replies finished within five seconds, including 112 streams. Chat used varied prompts and a 64-token output cap. Each run lasted 3–26 seconds after warmup. The sustained CPU tests below use different models and workloads.
+
+[Raw GPU results](loadtest/results/hugging-face-gpu.json) · [Reproduce the GPU tests](docs/performance.md#hugging-face-gpu-benchmarks)
+
 ### Mixed inference under sustained load
 
 **With 64 classifier clients, 95% of predictions finished within 225 ms.** This was the highest throughput that met the 250 ms p95 target on the test host. Doubling to 128 increased throughput from 494 to 670 predictions per second and pushed p95 to 292 ms.
@@ -165,7 +181,7 @@ The load generator, two gateways, two DistilBERT workers, Redis and Qwen2.5-0.5B
 
 ### Scaling and hardware checks
 
-[GitHub Actions](https://github.com/sundaram2021/inference-serving-system/actions/runs/52366557308) verified **2 → 4 → 2** ready classifier pods across two kind workers on one host. The load generator validated at least 19,600 predictions. CI also built the CUDA image, loaded its native bindings and checked the vLLM image manifest. GPU inference, GPU autoscaling and provisioning physical or cloud machines remain untested.
+[GitHub Actions](https://github.com/sundaram2021/inference-serving-system/actions/runs/52366557308) verified **2 → 4 → 2** ready classifier pods across two kind workers on one host. The load generator validated at least 19,600 predictions. CI also built the CUDA image, loaded its native bindings and checked the vLLM image manifest. GPU autoscaling and provisioning additional machines remain untested.
 
 ### Classifier batching
 

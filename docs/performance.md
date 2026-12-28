@@ -30,6 +30,49 @@ node loadtest/local.mjs --phase batching --requests 320 --concurrency 32 --round
 
 The runner writes JSON under `loadtest/results/`. It reports attempted, successful and on-time requests per second separately. Each phase restores its runtime settings. Run the underlying `loadtest/run.mjs` only against a dedicated demo stack. It clears caches, resets counters and can inject backend failures.
 
+### Hugging Face GPU benchmarks
+
+[Raw measurements](../loadtest/results/hugging-face-gpu.json) · [Load generator](../loadtest/gpu.mjs)
+
+Each Hugging Face Job used one GPU. The client and one authenticated gateway ran alongside the model on loopback. Redis and classifier caching were off. The tests ran separately, with two warmup requests per job. Gateway counters include warmups. The table in the README and the per-run counts exclude them.
+
+Each client sends its next request after reading and checking the previous response. Latency includes the complete response body. Throughput divides successful requests by wall time. The script samples GPU utilization and memory every 250 ms with `nvidia-smi` and requires observed GPU activity. A failed response check sets a failing exit status. Missing a latency target counts as late.
+
+**Classifier.** Use Linux x64 with Node.js 24, CUDA 12 and cuDNN 9 on the library search path. Install the CUDA provider even if you previously ran the CPU setup.
+
+```sh
+(cd services/gateway && ONNXRUNTIME_NODE_INSTALL_CUDA=skip npm ci && npm run build)
+(cd services/model-backend && ONNXRUNTIME_NODE_INSTALL_CUDA=v12 npm ci && npm run build)
+TRANSFORMERS_CACHE_DIR="$PWD/.hf-cache" node loadtest/gpu.mjs classifier
+```
+
+The T4 ran FP32 DistilBERT. The test alternates short “love” and “hate” reviews with distinct numeric suffixes. It verifies the request ID, expected label and score range. These checks cover the test inputs only. For a 64-request CPU smoke test with standard CPU dependencies, use `make build && node loadtest/gpu.mjs cpu-check`.
+
+**Chat.** On a separate GPU host with Node.js 24 and vLLM 0.36.0, run the following from the repository root in Bash. The shell generates a temporary engine key and stops the local server on exit. If you rent a machine, release it separately when finished.
+
+```bash
+(
+  set -eu
+  (cd services/gateway && ONNXRUNTIME_NODE_INSTALL_CUDA=skip npm ci && npm run build)
+  export VLLM_API_KEY="$(openssl rand -hex 32)" OMP_NUM_THREADS=2 VLLM_NO_USAGE_STATS=1
+  vllm serve Qwen/Qwen2.5-1.5B-Instruct \
+    --revision 989aa7980e4cf806f80c7fef2b1adb7bc71aa306 \
+    --served-model-name qwen --host 127.0.0.1 --port 8000 \
+    --max-model-len 4096 --max-num-seqs 32 --gpu-memory-utilization 0.85 --enforce-eager &
+  engine=$!
+  trap 'kill "$engine" 2>/dev/null || true; wait "$engine" || true' EXIT
+  for i in {1..180}; do
+    kill -0 "$engine"
+    if curl -fs http://127.0.0.1:8000/health >/dev/null; then break; fi
+    sleep 2
+  done
+  curl -fsS http://127.0.0.1:8000/health >/dev/null
+  node loadtest/gpu.mjs chat
+)
+```
+
+The L4 workload alternates streaming and JSON, varies the prompt and caps output at 64 tokens. It checks the model, nonempty output, finish reason and final stream marker. The test measures delivery. It does not grade answer quality. In the raw report, `jsonTokens` counts output tokens from JSON responses with usage data only.
+
 ### Replica failure and recovery
 
 Install `redis-server` on your PATH and run `make test-distributed` from Linux or WSL. The [suite](../loadtest/distributed.test.mjs) launches a private temporary Redis instance. It starts the three model processes sequentially to avoid simultaneous weight downloads. It checks both CPU exports, kills a worker during an eight-item burst, brings it back on the same port, and waits for two successful single-item probes. It also exercises a full stable-pool outage, a Redis restart, cross-gateway admission and a version switch with an outstanding request.

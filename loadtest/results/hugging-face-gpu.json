@@ -1,0 +1,178 @@
+{
+  "provider": "Hugging Face Jobs",
+  "sourceCommit": "2980dd5689f12fe1b8d13d96a4cd051ed6346487",
+  "setup": {
+    "gatewayCount": 1,
+    "transport": "loopback HTTP",
+    "redis": false,
+    "classifierCache": false,
+    "warmupRequestsPerJob": 2,
+    "telemetryIntervalMs": 250
+  },
+  "classifier": {
+    "job": {
+      "flavor": "t4-medium",
+      "createdAt": "2026-12-28T19:59:28.992Z",
+      "finishedAt": "2026-12-28T20:01:40.897Z",
+      "timeoutSeconds": 360,
+      "dockerImage": "pytorch/pytorch:2.7.1-cuda12.8-cudnn9-runtime",
+      "status": {
+        "stage": "COMPLETED",
+        "message": null
+      }
+    },
+    "precision": "fp32",
+    "measurements": {
+      "startedAt": "2026-12-28T20:01:17.111Z",
+      "mode": "classifier",
+      "node": "v24.24.0",
+      "runs": [
+        {
+          "clients": 32,
+          "attempted": 4096,
+          "ok": 4096,
+          "errors": {},
+          "elapsedSeconds": 2.988,
+          "okPerSecond": 1370.6,
+          "targetMs": 250,
+          "onTime": 4096,
+          "p50ms": 20.3,
+          "p95ms": 36.9,
+          "p99ms": 103.4,
+          "gpuSamples": 12,
+          "peakUtilPct": 51,
+          "peakUsedMiB": 639
+        },
+        {
+          "clients": 128,
+          "attempted": 8192,
+          "ok": 8192,
+          "errors": {},
+          "elapsedSeconds": 3.218,
+          "okPerSecond": 2545.46,
+          "targetMs": 250,
+          "onTime": 8192,
+          "p50ms": 47.2,
+          "p95ms": 62.8,
+          "p99ms": 167.7,
+          "gpuSamples": 13,
+          "peakUtilPct": 89,
+          "peakUsedMiB": 639
+        },
+        {
+          "clients": 256,
+          "attempted": 12288,
+          "ok": 12288,
+          "errors": {},
+          "elapsedSeconds": 4.564,
+          "okPerSecond": 2692.4,
+          "targetMs": 250,
+          "onTime": 12253,
+          "p50ms": 92.7,
+          "p95ms": 103.7,
+          "p99ms": 229,
+          "gpuSamples": 18,
+          "peakUtilPct": 90,
+          "peakUsedMiB": 639
+        }
+      ],
+      "worker": {
+        "model": "Xenova/distilbert-base-uncased-finetuned-sst-2-english",
+        "revision": "0b6928efcb76139cae2c6881d49cda67fe119f42",
+        "device": "cuda"
+      },
+      "accelerator": "Tesla T4, 620.73.04, 15360 MiB",
+      "counters": {
+        "model": 24578,
+        "cache": 0,
+        "cache_degraded": 0
+      }
+    }
+  },
+  "chat": {
+    "job": {
+      "flavor": "l4x1",
+      "createdAt": "2026-12-28T20:01:54.700Z",
+      "finishedAt": "2026-12-28T20:06:22.888Z",
+      "timeoutSeconds": 600,
+      "dockerImage": "vllm/vllm-openai:v0.36.0",
+      "status": {
+        "stage": "COMPLETED",
+        "message": null
+      }
+    },
+    "model": "Qwen/Qwen2.5-1.5B-Instruct",
+    "revision": "989aa7980e4cf806f80c7fef2b1adb7bc71aa306",
+    "alias": "qwen",
+    "engineOptions": {
+      "maxModelLen": 4096,
+      "maxNumSeqs": 32,
+      "gpuMemoryUtilization": 0.85,
+      "enforceEager": true
+    },
+    "temperature": 0,
+    "maxOutputTokens": 64,
+    "measurements": {
+      "startedAt": "2026-12-28T20:05:32.752Z",
+      "mode": "chat",
+      "node": "v24.24.0",
+      "runs": [
+        {
+          "clients": 4,
+          "attempted": 64,
+          "ok": 64,
+          "errors": {},
+          "elapsedSeconds": 25.857,
+          "okPerSecond": 2.48,
+          "targetMs": 5000,
+          "onTime": 64,
+          "p50ms": 1601.8,
+          "p95ms": 1700.7,
+          "p99ms": 1702.8,
+          "streams": 32,
+          "jsonTokens": 2048,
+          "counted": 32,
+          "gpuSamples": 104,
+          "peakUtilPct": 67,
+          "peakUsedMiB": 19016
+        },
+        {
+          "clients": 16,
+          "attempted": 160,
+          "ok": 160,
+          "errors": {},
+          "elapsedSeconds": 17.001,
+          "okPerSecond": 9.41,
+          "targetMs": 5000,
+          "onTime": 160,
+          "p50ms": 1700.2,
+          "p95ms": 1766.3,
+          "p99ms": 1771.9,
+          "streams": 80,
+          "jsonTokens": 5120,
+          "counted": 80,
+          "gpuSamples": 67,
+          "peakUtilPct": 88,
+          "peakUsedMiB": 19052
+        }
+      ],
+      "accelerator": "NVIDIA L4, 620.73.04, 23034 MiB",
+      "counters": {
+        "model": "qwen",
+        "in_flight": 0,
+        "succeeded": 226,
+        "failed": 0,
+        "overloaded": 0,
+        "cancelled": 0,
+        "latency_ms": {
+          "count": 226,
+          "avg": 1671.1,
+          "p50": 1672.8,
+          "p95": 1761.1,
+          "p99": 1767.3,
+          "max": 1771.5
+        }
+      }
+    }
+  }
+}
