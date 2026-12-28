@@ -1,0 +1,64 @@
+name: Two-hour mixed CPU benchmark
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/soak.yml']
+
+permissions:
+  contents: read
+
+jobs:
+  measure:
+    if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[run-soak]')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 160
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Install locked dependencies and Redis
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends redis-server
+          make install
+      - name: Run real classification, JSON chat and streaming chat for two hours
+        env:
+          SOAK_SECONDS: "7200"
+          INFER_CLIENTS: "256"
+          CHAT_CLIENTS: "12"
+          SOAK_OUT: loadtest/results/run-two-hours.json
+        run: make soak-local
+      - name: Save the full report or the last checkpoint
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: mixed-cpu-report
+          path: loadtest/results/run-two-hours.json
+          if-no-files-found: warn
+      - name: Show completion, checks and end-to-end response times
+        if: always() && hashFiles('loadtest/results/run-two-hours.json') != ''
+        run: |
+          node --input-type=module <<'NODE'
+          import { readFileSync, appendFileSync } from 'node:fs';
+          const report = JSON.parse(readFileSync('loadtest/results/run-two-hours.json', 'utf8'));
+          const lines = [
+            '## ' + (report.complete ? 'Finished' : 'Partial checkpoint') + ' after ' + report.elapsedSeconds + ' seconds',
+            report.driverCPU + ' · ' + report.logicalCPUs + ' logical CPUs · Node ' + report.node,
+            '', '| Route | Clients | Attempts | Passed | Failed | Successful but late | OK/s | p95 ms | p99 ms |',
+            '|---|---:|---:|---:|---:|---:|---:|---:|---:|',
+          ];
+          for (const name of ['infer', 'chat']) {
+            const x = report[name];
+            const ok = x.outcomes.ok ?? 0;
+            lines.push('| ' + [name, report.clients[name], x.attempted, ok, x.attempted - ok,
+              x.successfulButLate, x.okPerSecond, x.p95ms, x.p99ms].join(' | ') + ' |');
+          }
+          lines.push('', 'Targets are 250 ms for classification and 5 seconds for chat. Chat uses a four-token cap.',
+            'The measured interval excludes startup and warmup. See the JSON artifact for the per-minute samples.');
+          appendFileSync(process.env.GITHUB_STEP_SUMMARY, lines.join('\n') + '\n');
+          console.log(JSON.stringify(report));
+          NODE
